@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>CHUCKY_BTC</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="CHUCKY_BTC: precio de Bitcoin en vivo y señal de SUBE o BAJA.">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CHUCKY_BTC">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%82%BF%3C/text%3E%3C/svg%3E">
+<style>
+:root{--bg:#0b1220;--card:#111a2e;--line:#1e2a44;--tx:#e6ebf5;--mut:#8896b3;--up:#22c55e;--dn:#ef4444;--no:#94a3b8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,Segoe UI,sans-serif;
+  padding:max(14px,env(safe-area-inset-top)) 14px max(20px,env(safe-area-inset-bottom));display:flex;justify-content:center}
+.app{width:100%;max-width:420px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+h1{font-size:18px;margin:0;letter-spacing:.3px}
+.live{font-size:12px;color:var(--mut);display:flex;align-items:center;gap:6px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--no)}
+.dot.on{background:var(--up);animation:p 1.6s infinite}
+@keyframes p{50%{opacity:.35}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.price{font-size:40px;font-weight:800;margin:2px 0;font-variant-numeric:tabular-nums}
+.sub{font-size:14px}
+.verdict{border:2px solid var(--no);color:var(--no);border-radius:14px;text-align:center;
+  font-size:28px;font-weight:900;padding:12px;margin-bottom:12px;transition:.25s}
+.verdict.up{border-color:var(--up);color:var(--up);background:#22c55e1c}
+.verdict.dn{border-color:var(--dn);color:var(--dn);background:#ef44441c}
+ul{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.7}
+.row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.row:last-child{border-bottom:0}.row span{color:var(--mut)}
+.hist{font-size:13px;color:var(--mut)}
+.hist div{display:flex;justify-content:space-between;padding:4px 0}
+.up-t{color:var(--up)}.dn-t{color:var(--dn)}
+.foot{font-size:11px;color:var(--mut);text-align:center;margin-top:8px;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>₿ CHUCKY_BTC</h1>
+    <div class="live"><span class="dot" id="dot"></span><span id="status">conectando…</span></div>
+  </header>
+
+  <div class="card">
+    <div class="sub" style="color:var(--mut)">Bitcoin · BTC/USDT</div>
+    <div class="price" id="price">—</div>
+    <div class="sub" id="chg">&nbsp;</div>
+    <div id="spark" style="margin-top:6px"></div>
+  </div>
+
+  <div class="verdict" id="verdict">⏳ CARGANDO</div>
+
+  <div class="card"><ul id="reasons"><li>—</li></ul></div>
+
+  <div class="card">
+    <div class="row"><span>Vela actual</span><b id="s-candle">—</b></div>
+    <div class="row"><span>Movimiento rápido</span><b id="s-fast">—</b></div>
+    <div class="row"><span>Momentum 3 velas</span><b id="s-mom">—</b></div>
+    <div class="row"><span>Flujo comprador</span><b id="s-flow">—</b></div>
+    <div class="row"><span>EMA 9 / EMA 21</span><b id="s-ema">—</b></div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:700;margin-bottom:8px">🟠 Kalshi · BTC 15 min</div>
+    <div id="k-body" style="font-size:14px;color:var(--mut)">Cargando…</div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:700;margin-bottom:6px">Últimas señales</div>
+    <div class="hist" id="hist">Aún no hay señales.</div>
+  </div>
+
+  <div class="foot">Solo informativo. No es consejo financiero ni garantiza ganancias.<br>Datos: Binance y Kalshi · se actualiza cada 3 s</div>
+</div>
+
+<script>
+// ---------------- CONFIGURACION (mismos valores que el bot V5.0) ----------------
+const REFRESH_MS = 3000;
+const MIN_CONFIRMATIONS = 3;
+const MIN_LIVE_MOVE = 0.00015;
+const VOLATILITY_MOVE_FACTOR = 0.20;
+const FAST_MOVE_FACTOR = 1.0;
+const FAST_MIN_MOVE = 0.0003;
+const HOSTS = ["https://data-api.binance.vision", "https://api.binance.us", "https://api1.binance.us"];
+
+let hostIdx = 0;
+let lastVerdict = null;
+const history = [];
+
+// ---------------- DATOS BTC ----------------
+function ema(values, span) {
+  const a = 2 / (span + 1);
+  let e = values[0];
+  for (let i = 1; i < values.length; i++) e = a * values[i] + (1 - a) * e;
+  return e;
+}
+
+function sampleStd(arr) {
+  const n = arr.length, m = arr.reduce((s, x) => s + x, 0) / n;
+  return Math.sqrt(arr.reduce((s, x) => s + (x - m) ** 2, 0) / (n - 1));
+}
+
+async function fetchKlines() {
+  let lastErr;
+  for (let k = 0; k < HOSTS.length; k++) {
+    const host = HOSTS[(hostIdx + k) % HOSTS.length];
+    try {
+      const r = await fetch(host + "/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=80");
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      hostIdx = (hostIdx + k) % HOSTS.length;
+      return await r.json();
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+function analyze(raw) {
+  if (!Array.isArray(raw) || raw.length < 65) throw new Error("Datos insuficientes");
+  const open = raw.map(k => +k[1]), close = raw.map(k => +k[4]);
+  const vol = raw.map(k => +k[5]), taker = raw.map(k => +k[9]);
+
+  const closed = close.slice(0, -1);
+  const liveOpen = open[open.length - 1], live = close[close.length - 1];
+  const rets = [];
+  for (let i = 1; i < closed.length; i++) rets.push(Math.log(closed[i] / closed[i - 1]));
+  const volatility = sampleStd(rets.slice(-60));
+
+  const n = closed.length;
+  const momentum = closed[n - 1] / closed[n - 4] - 1;
+
+  const recent = closed.slice(-3).concat([liveOpen]);
+  const drop = live / Math.max(...recent) - 1;
+  const rise = live / Math.min(...recent) - 1;
+  const fastMin = Math.max(FAST_MIN_MOVE, volatility * FAST_MOVE_FACTOR);
+  let fastDir = null, fastMove = 0;
+  if (-drop >= fastMin && -drop >= rise) { fastDir = "DOWN"; fastMove = drop; }
+  else if (rise >= fastMin) { fastDir = "UP"; fastMove = rise; }
+
+  const tv = vol.slice(-3).reduce((s, x) => s + x, 0);
+  const buyRatio = tv > 0 ? taker.slice(-3).reduce((s, x) => s + x, 0) / tv : 0.5;
+
+  const candleChange = live / liveOpen - 1;
+  const candleDir = live > liveOpen ? "UP" : live < liveOpen ? "DOWN" : "NEUTRAL";
+
+  return {
+    price: live, volatility, momentum, fastMove, fastDir, buyRatio,
+    ema9: ema(closed, 9), ema21: ema(closed, 21),
+    candleChange, candleDir,
+    series: closed.slice(-30).concat([live]),
+  };
+}
+
+// ---------------- DETECTOR SUBE / BAJA ----------------
+function checkDirection(b, dir) {
+  const up = dir === "UP", s = up ? 1 : -1, conf = [];
+  const minMove = Math.max(MIN_LIVE_MOVE, b.volatility * VOLATILITY_MOVE_FACTOR);
+  const strong = Math.abs(b.candleChange) >= minMove;
+  const candleOk = b.candleDir === dir && strong;
+  const fastOk = b.fastDir === dir;
+
+  if (b.candleDir !== dir && b.candleDir !== "NEUTRAL" && strong) return [false, 0, []];
+  if (!(candleOk || fastOk)) return [false, 0, []];
+
+  if (candleOk) conf.push("Vela " + (up ? "alcista" : "bajista"));
+  if (fastOk) conf.push((up ? "Subida" : "Caída") + " rápida " + pct(b.fastMove, 3));
+  if (b.momentum * s > 0) conf.push("Momentum 3 velas " + (up ? "positivo" : "negativo"));
+  if ((b.buyRatio - 0.5) * s > 0.02) conf.push("Flujo " + (up ? "comprador" : "vendedor"));
+  if ((b.price - b.ema9) * s > 0) conf.push("Precio " + (up ? "sobre" : "bajo") + " EMA9");
+  if ((b.ema9 - b.ema21) * s > 0) conf.push("EMA9 " + (up ? "sobre" : "bajo") + " EMA21");
+
+  const momentumOk = b.momentum * s > 0 || fastOk;
+  return [conf.length >= MIN_CONFIRMATIONS && momentumOk, conf.length, conf];
+}
+
+function verdict(b) {
+  const u = checkDirection(b, "UP"), d = checkDirection(b, "DOWN");
+  if (d[0] && (!u[0] || d[1] >= u[1])) return ["BAJA", d[2]];
+  if (u[0]) return ["SUBE", u[2]];
+  return ["SIN SEÑAL", (u[1] >= d[1] ? u : d)[2]];
+}
+
+// ---------------- PANTALLA ----------------
+const pct = (x, d = 2) => (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
+const money = x => "$" + x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const $ = id => document.getElementById(id);
+
+function sparkline(series, color) {
+  const w = 360, h = 70, lo = Math.min(...series), hi = Math.max(...series), span = (hi - lo) || 1;
+  const pts = series.map((p, i) =>
+    (i * w / (series.length - 1)).toFixed(1) + "," + (h - 6 - (p - lo) / span * (h - 12)).toFixed(1)).join(" ");
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+}
+
+function render(b, state, reasons) {
+  const c5 = b.series[b.series.length - 1] / b.series[b.series.length - 6] - 1;
+  const col = c5 >= 0 ? "var(--up)" : "var(--dn)";
+  document.title = (state === "SUBE" ? "▲ " : state === "BAJA" ? "▼ " : "") + money(b.price) + " · CHUCKY_BTC";
+  $("price").textContent = money(b.price);
+  $("chg").textContent = pct(c5, 3) + " en 5 min";
+  $("chg").style.color = col;
+  $("spark").innerHTML = sparkline(b.series, c5 >= 0 ? "#22c55e" : "#ef4444");
+
+  const v = $("verdict");
+  v.className = "verdict " + (state === "SUBE" ? "up" : state === "BAJA" ? "dn" : "");
+  v.textContent = state === "SUBE" ? "📈 SUBE" : state === "BAJA" ? "📉 BAJA" : "⏳ SIN SEÑAL";
+  $("reasons").innerHTML = reasons.length ? reasons.map(r => `<li>✔️ ${r}</li>`).join("") : "<li>—</li>";
+
+  $("s-candle").textContent = pct(b.candleChange, 3);
+  $("s-fast").textContent = pct(b.fastMove, 3) + (b.fastDir ? " ⚡" : "");
+  $("s-mom").textContent = pct(b.momentum, 3);
+  $("s-flow").textContent = (b.buyRatio * 100).toFixed(1) + "%";
+  $("s-ema").textContent = Math.round(b.ema9).toLocaleString("en-US") + " / " + Math.round(b.ema21).toLocaleString("en-US");
+
+  if (state !== "SIN SEÑAL" && state !== lastVerdict) {
+    history.unshift({ t: new Date().toLocaleTimeString("es-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }), state, price: b.price });
+    history.length = Math.min(history.length, 8);
+    $("hist").innerHTML = history.map(h =>
+      `<div><span>${h.t}</span><b class="${h.state === "SUBE" ? "up-t" : "dn-t"}">${h.state}</b><span>${money(h.price)}</span></div>`).join("");
+    try { navigator.vibrate && navigator.vibrate(state === "BAJA" ? [200, 100, 200] : 200); } catch (e) {}
+  }
+  lastVerdict = state;
+}
+
+// ---------------- KALSHI (precio del contrato BTC 15 min) ----------------
+const KALSHI_HOSTS = ["https://external-api.kalshi.com/trade-api/v2", "https://api.elections.kalshi.com/trade-api/v2"];
+const MIN_SECONDS_LEFT = 45, SETTLEMENT_WINDOW_SECONDS = 60, PROB_SHRINK = 0.80;
+const FEE_RATE = 0.07, COST_BUFFER = 0.01, MIN_EDGE = 0.04, MAX_EDGE = 0.25;
+let kHost = 0, kMarket = null, kBook = null, kMarketsAt = 0, kBookAt = 0, kError = null, kBusy = false;
+
+const kFee = p => Math.ceil(FEE_RATE * p * (1 - p) * 100 - 1e-9) / 100;
+
+function erf(x) {
+  const s = Math.sign(x); x = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * x);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return s * y;
+}
+const normalCdf = z => 0.5 * (1 + erf(z / Math.SQRT2));
+
+function estimateProbYes(price, volatility, strike, seconds, dir) {
+  const sigma = volatility * Math.sqrt(Math.max(Math.max(seconds, SETTLEMENT_WINDOW_SECONDS) / 60, 0.05));
+  let p = normalCdf(Math.log(price / strike) / sigma);
+  p = 0.5 + (p - 0.5) * PROB_SHRINK;
+  return dir === "less" ? 1 - p : p;
+}
+
+async function kget(path) {
+  let err;
+  for (let k = 0; k < KALSHI_HOSTS.length; k++) {
+    const h = KALSHI_HOSTS[(kHost + k) % KALSHI_HOSTS.length];
+    try {
+      const r = await fetch(h + path);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      kHost = (kHost + k) % KALSHI_HOSTS.length;
+      return await r.json();
+    } catch (e) { err = e; }
+  }
+  throw err;
+}
+
+function levels(ls, dollars) {
+  const out = [];
+  for (const l of ls || []) {
+    const p0 = parseFloat(l[0]), sz = parseFloat(l[1]), p = dollars ? p0 : p0 / 100;
+    if (p > 0 && p < 1 && sz >= 0) out.push([p, sz]);
+  }
+  return out;
+}
+
+function parseBook(d) {
+  let yes, no, dollars;
+  if (d.orderbook_fp && typeof d.orderbook_fp === "object") {
+    const b = d.orderbook_fp; dollars = true;
+    yes = b.yes_dollars || b.yes || []; no = b.no_dollars || b.no || [];
+  } else {
+    const b = d.orderbook || {}; dollars = false;
+    yes = b.yes || []; no = b.no || [];
+  }
+  const yv = levels(yes, dollars), nv = levels(no, dollars);
+  if (!yv.length || !nv.length) return null;
+  const best = a => a.reduce((m, x) => (x[0] > m[0] ? x : m));
+  const [yb, ybs] = best(yv), [nb, nbs] = best(nv);
+  return { yesBid: yb, noBid: nb, yesAsk: 1 - nb, noAsk: 1 - yb, yesSize: nbs, noSize: ybs };
+}
+
+async function kalshiRefresh() {
+  if (kBusy) return;
+  kBusy = true;
+  try {
+    const now = Date.now() / 1000;
+    if (kMarket && kMarket.close - now <= 0) { kMarket = null; kBook = null; kMarketsAt = 0; }
+    if (now - kMarketsAt >= 30) {
+      const d = await kget("/markets?series_ticker=KXBTC15M&status=open&limit=100");
+      let best = null;
+      for (const m of d.markets || []) {
+        const close = Date.parse(m.close_time || m.expected_expiration_time) / 1000;
+        const st = String(m.strike_type || "").toLowerCase();
+        const strike = parseFloat(m.floor_strike != null ? m.floor_strike : m.cap_strike);
+        const dir = ["greater", "greater_or_equal"].includes(st) ? "greater"
+          : ["less", "less_or_equal"].includes(st) ? "less" : null;
+        const rem = close - now;
+        if (!dir || !isFinite(strike) || !isFinite(close) || rem <= MIN_SECONDS_LEFT || rem >= 1000) continue;
+        if (!best || close < best.close) best = { ticker: m.ticker, strike, dir, close };
+      }
+      if (!best || !kMarket || best.ticker !== kMarket.ticker) { kBook = null; kBookAt = 0; }
+      kMarket = best; kMarketsAt = now;
+    }
+    if (kMarket && now - kBookAt >= 10) {
+      kBook = parseBook(await kget("/markets/" + kMarket.ticker + "/orderbook"));
+      kBookAt = now;
+    }
+    kError = null;
+  } catch (e) {
+    kError = e && e.message ? e.message : "error";
+  } finally { kBusy = false; }
+}
+
+function renderKalshi(b, state) {
+  const el = $("k-body");
+  const now = Date.now() / 1000;
+  if (!kMarket || kMarket.close - now <= 0) {
+    el.innerHTML = kError
+      ? "No se pudo leer Kalshi desde este navegador (" + kError + "). El precio de BTC y la señal siguen funcionando."
+      : "Sin contrato activo con tiempo suficiente. Esperando el siguiente…";
+    return;
+  }
+  const secs = kMarket.close - now;
+  const mm = String(Math.floor(secs / 60)).padStart(2, "0"), ss = String(Math.floor(secs % 60)).padStart(2, "0");
+  let html = `<div class="row"><span>Objetivo</span><b>${money(kMarket.strike)} ${kMarket.dir === "greater" ? "(BTC arriba)" : "(BTC abajo)"}</b></div>`
+    + `<div class="row"><span>Cierra en</span><b>${mm}:${ss}</b></div>`;
+  if (!kBook) {
+    el.innerHTML = html + `<div class="row"><span>Libro de órdenes</span><b>cargando…</b></div>`;
+    return;
+  }
+  const pYes = estimateProbYes(b.price, b.volatility, kMarket.strike, secs, kMarket.dir);
+  const side = (name, ask, size, prob) => {
+    const edge = prob - ask - kFee(ask) - COST_BUFFER;
+    const ok = edge >= MIN_EDGE && edge <= MAX_EDGE;
+    return { name, ask, size, prob, edge, ok };
+  };
+  const yes = side("YES", kBook.yesAsk, kBook.yesSize, pYes);
+  const no = side("NO", kBook.noAsk, kBook.noSize, 1 - pYes);
+  const signalSide = state === "SIN SEÑAL" ? null
+    : ((state === "SUBE") === (kMarket.dir === "greater") ? "YES" : "NO");
+  const cell = s => `<div style="flex:1;border:1px solid ${s.name === signalSide ? "var(--up)" : "var(--line)"};border-radius:12px;padding:10px;text-align:center">`
+    + `<div style="color:var(--mut);font-size:12px">${s.name}${s.name === signalSide ? " ⭐ lado de la señal" : ""}</div>`
+    + `<div style="font-size:26px;font-weight:800">${(s.ask * 100).toFixed(0)}¢</div>`
+    + `<div style="font-size:12px">prob. ${(s.prob * 100).toFixed(0)}%</div>`
+    + `<div style="font-size:13px;font-weight:700;color:${s.ok ? "var(--up)" : "var(--mut)"}">edge ${(s.edge * 100).toFixed(1)}¢${s.ok ? " ✔" : ""}</div>`
+    + `<div style="font-size:11px;color:var(--mut)">vol. ${Math.round(s.size)}</div></div>`;
+  el.innerHTML = html + `<div style="display:flex;gap:8px;margin-top:10px">${cell(yes)}${cell(no)}</div>`
+    + `<div style="font-size:11px;margin-top:8px">Precio = lo que cuesta comprar (ask). Edge ya descuenta comisión estimada. Es una estimación, no una garantía.</div>`;
+}
+
+function setStatus(ok, text) {
+  $("dot").className = "dot" + (ok ? " on" : "");
+  $("status").textContent = text;
+}
+
+async function tick() {
+  try {
+    const b = analyze(await fetchKlines());
+    const [state, reasons] = verdict(b);
+    render(b, state, reasons);
+    kalshiRefresh();
+    renderKalshi(b, state);
+    setStatus(true, "en vivo");
+  } catch (e) {
+    setStatus(false, "sin conexión");
+  }
+}
+
+globalThis.__radar = { analyze, verdict, checkDirection };
+if (typeof document !== "undefined" && document.getElementById("price")) {
+  tick();
+  setInterval(tick, REFRESH_MS);
+}
+</script>
+<script>
+// Registro PWA: el service worker solo cachea la interfaz; los datos siguen requiriendo internet.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
+}
+</script>
+</body>
+</html>

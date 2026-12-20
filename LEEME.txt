@@ -1,0 +1,13 @@
+CHUCKY_BTC — PAQUETE PWA PARA IPHONE
+
+Incluye la página actual y los archivos básicos para instalarla como aplicación web (PWA): manifest, iconos y service worker.
+
+IMPORTANTE
+- Este paquete todavía debe publicarse en un hosting con HTTPS antes de instalarlo en el iPhone.
+- En iPhone: abre la dirección publicada en Safari > botón Compartir > Añadir a pantalla de inicio.
+- La caché permite cargar la interfaz, pero los precios y datos de Binance/Kalshi necesitan conexión.
+- Las notificaciones push no están configuradas: requieren un servicio backend y claves push.
+- Es una app informativa; no ejecuta compras. Las señales y estimaciones no garantizan resultados.
+
+PUBLICACIÓN
+Sube el contenido de esta carpeta a un hosting estático HTTPS (por ejemplo, Netlify o Cloudflare Pages). La página principal debe quedar en index.html.
