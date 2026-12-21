@@ -71,25 +71,48 @@ ul{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.7}
 @keyframes fl{0%{background:#f59e0b44}100%{background:transparent}}
 .blk{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:12px}
 .blk:last-child{border-bottom:0}
+.chcard{padding:12px}
+.tfrow,.indrow{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.tf,.ind{background:#1a2540;color:var(--mut);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
+.tf.on{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+.ind.on{border-color:currentColor;background:#16213a}
+.legend{font-size:11px;line-height:1.6;color:var(--mut);font-variant-numeric:tabular-nums;min-height:36px;margin-bottom:4px}
+#chart{height:320px;width:100%;position:relative;touch-action:pan-y}
+#rsi{height:110px;width:100%;margin-top:4px}
+@media(min-width:900px){
+  .app{max-width:1000px;display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+  .app>*{margin:0!important}
+  .full{grid-column:1/-1}
+  #chart{height:480px}#rsi{height:130px}
+}
 </style>
 </head>
 <body>
 <div class="app">
-  <header>
+  <header class="full">
     <h1>₿ CHUCKY_BTC</h1>
     <div class="live"><span class="dot" id="dot"></span><span id="status">conectando…</span></div>
   </header>
 
-  <div class="card">
+  <div class="card full">
     <div class="sub" style="color:var(--mut)">Bitcoin · BTC/USDT</div>
     <div class="price" id="price">—</div>
     <div class="sub" id="chg">&nbsp;</div>
     <div id="spark" style="margin-top:6px"></div>
   </div>
 
-  <div class="verdict" id="verdict">⏳ CARGANDO</div>
+  <div class="card chcard full" id="chart-card">
+    <div class="tfrow" id="tf-row"></div>
+    <div class="indrow" id="ind-row"></div>
+    <div class="legend" id="ch-legend">Cargando gráfica…</div>
+    <div id="chart"></div>
+    <div id="rsi" style="display:none"></div>
+    <div class="muted" id="ch-msg" style="margin-top:6px">Cargando…</div>
+  </div>
 
-  <div class="card"><ul id="reasons"><li>—</li></ul></div>
+  <div class="verdict full" id="verdict">⏳ CARGANDO</div>
+
+  <div class="card full"><ul id="reasons"><li>—</li></ul></div>
 
   <div class="card">
     <div class="ttl">🟠 Kalshi · BTC 15 min <small id="k-age"></small></div>
@@ -150,12 +173,13 @@ ul{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.7}
     <button class="btn alt" id="resume-btn" style="margin-top:9px">Reanudar señales</button>
   </div>
 
-  <div class="foot">Solo informativo. No es consejo financiero ni garantiza ganancias.<br>Datos: Binance, Kalshi y mempool.space · se actualiza cada 3 s</div>
+  <div class="foot full">Solo informativo. No es consejo financiero ni garantiza ganancias.<br>Datos: Binance, Kalshi y mempool.space · se actualiza cada 3 s</div>
 </div>
 
 <script>
 // ---------------- CONFIGURACION ----------------
 const REFRESH_MS = 3000;
+const KALSHI_MS = 1000;   // precio de Kalshi: 1 vez por segundo
 const MIN_CONFIRMATIONS = 3;
 const MIN_LIVE_MOVE = 0.00015;
 const VOLATILITY_MOVE_FACTOR = 0.20;
@@ -414,7 +438,7 @@ function estimateProbYes(price, volatility, strike, seconds, dir) {
   return dir === "less" ? 1 - p : p;
 }
 
-const kget = path => jget(KALSHI_PROXY + path, 7000);
+const kget = path => jget(KALSHI_PROXY + path, 4000);
 
 function levels(ls, dollars) {
   const out = [];
@@ -454,13 +478,11 @@ function bookFromMarket(m) {
   return { yesBid, yesAsk, noBid: 1 - yesAsk, noAsk: 1 - yesBid, yesSize: NaN, noSize: NaN, src: "mercado" };
 }
 
-async function kalshiRefresh() {
-  if (kBusy) return;
-  kBusy = true;
-  try {
-    const now = Date.now() / 1000;
-    if (kMarket && kMarket.close - now <= -2) { kMarket = null; kBook = null; kMarketsAt = 0; }
-    if (!kMarket || now - kMarketsAt >= 20) {
+let kListBusy = false;
+async function kMarketsRefresh() {
+  const now = Date.now() / 1000;
+  {
+    {
       const d = await kget("/markets?series_ticker=KXBTC15M&status=open&limit=100");
       let best = null;
       for (const m of d.markets || []) {
@@ -476,14 +498,28 @@ async function kalshiRefresh() {
       if (!best || !kMarket || best.ticker !== kMarket.ticker) { kBook = null; kBookAt = 0; }
       kMarket = best; kMarketsAt = now;
     }
+  }
+}
+// El precio sale del libro de órdenes real (mejor oferta de cada lado) y se pide cada segundo.
+// La lista de contratos se refresca aparte, en segundo plano, para no retrasar el precio.
+async function kalshiRefresh() {
+  if (kBusy) return;
+  kBusy = true;
+  try {
+    const now = Date.now() / 1000;
+    if (kMarket && kMarket.close - now <= 0) { kMarket = null; kBook = null; kMarketsAt = 0; }   // cambia de contrato al instante
+    if (!kMarket) await kMarketsRefresh();
+    else if (now - kMarketsAt >= 20 && !kListBusy) { kListBusy = true; kMarketsRefresh().catch(() => {}).finally(() => { kListBusy = false; }); }
     if (kMarket) {
+      const tk = kMarket.ticker;
       let book = null, err = null;
-      try { book = parseBook(await kget("/markets/" + kMarket.ticker + "/orderbook")); } catch (e) { err = e; }
+      try { book = parseBook(await kget("/markets/" + tk + "/orderbook")); } catch (e) { err = e; }
       if (!book) {
-        try { const md = await kget("/markets/" + kMarket.ticker); book = bookFromMarket(md.market || md); } catch (e) { err = err || e; }
+        try { const md = await kget("/markets/" + tk); book = bookFromMarket(md.market || md); } catch (e) { err = err || e; }
       }
-      if (!book) book = bookFromMarket(kMarket.raw);
-      if (book) { kBook = book; kBookAt = Date.now() / 1000; } else if (err) throw err;
+      if (kMarket && kMarket.ticker === tk) {
+        if (book) { kBook = book; kBookAt = Date.now() / 1000; } else if (err) throw err;
+      }
     }
     kError = null;
   } catch (e) {
@@ -510,9 +546,9 @@ function renderKalshi() {
   if (!kBook) { el.innerHTML = html + `<div class="row"><span>Precio Kalshi</span><b>${kError ? "sin precio · " + esc(kError) : "cargando…"}</b></div>`; age.textContent = ""; return; }
 
   const bookAge = now - kBookAt;
-  age.innerHTML = `<span class="${bookAge > 15 ? "warn-t" : "good"}">● ${bookAge > 15 ? "atrasado " : "en vivo · "}${ago(bookAge)}</span>`;
+  age.innerHTML = `<span class="${bookAge > 15 ? "warn-t" : "good"}">● ${bookAge > 15 ? "atrasado " : "en vivo · "}${bookAge < 10 ? bookAge.toFixed(1) + " s" : ago(bookAge)}</span>`;
   const lblYes = yesUp ? "SUBE · YES" : "BAJA · YES", lblNo = yesUp ? "BAJA · NO" : "SUBE · NO";
-  const c = x => (x * 100).toFixed(0) + "¢";
+  const c = x => { const v = x * 100; return (Math.abs(v - Math.round(v)) < 0.05 ? v.toFixed(0) : v.toFixed(1)) + "¢"; };
   html += `<div class="kgrid">`
     + `<div class="kcell"><div class="muted">${lblYes}</div><div class="kbig ${yesUp ? "up-t" : "dn-t"}">${c(kBook.yesAsk)}</div><div class="muted">compra ${c(kBook.yesAsk)} · vende ${c(kBook.yesBid)}</div></div>`
     + `<div class="kcell"><div class="muted">${lblNo}</div><div class="kbig ${yesUp ? "dn-t" : "up-t"}">${c(kBook.noAsk)}</div><div class="muted">compra ${c(kBook.noAsk)} · vende ${c(kBook.noBid)}</div></div>`
@@ -683,6 +719,243 @@ function renderChain() {
   el.innerHTML = html;
 }
 
+// ---------------- GRAFICA DE VELAS (estilo Binance Advanced) ----------------
+// Usa lightweight-charts (se carga de un CDN) con datos reales de Binance. No toca señales ni Kalshi.
+const CH_LIBS = [
+  "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js",
+  "https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js",
+  "https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.0/lightweight-charts.standalone.production.js"
+];
+const CH_TFS = { "1m": "1m", "5m": "5m", "15m": "15m", "1H": "1h", "4H": "4h", "1D": "1d", "1W": "1w" };
+const CH_IND_LIST = [["vol", "Vol", "#8896b3"], ["ema9", "EMA 9", "#f0b90b"], ["ema21", "EMA 21", "#c084fc"], ["ema50", "EMA 50", "#38bdf8"], ["boll", "BOLL", "#818cf8"], ["rsi", "RSI", "#f0b90b"]];
+const CH_IND_DEF = { vol: true, ema9: true, ema21: true, ema50: false, boll: false, rsi: false };
+const CH_TZ = -new Date().getTimezoneOffset() * 60;   // las velas se muestran en tu hora local
+const CH_UP = "#0ecb81", CH_DN = "#f6465d";
+let chTf = "15m", chInd = Object.assign({}, CH_IND_DEF), chBars = [], chOff = CH_TZ, chIdx = new Map(), chA = {};
+let chObj = null, chSeq = 0, chLoadingOld = false, chHasMore = true, chBusy = false, chCursor = null;
+try { const t = localStorage.getItem("chucky_ch_tf"); if (t && CH_TFS[t]) chTf = t; } catch (e) {}
+try { const s = JSON.parse(localStorage.getItem("chucky_ch_ind") || "null"); if (s && typeof s === "object") chInd = Object.assign({}, CH_IND_DEF, s); } catch (e) {}
+
+// --- indicadores ---
+function emaArr(cl, n) {
+  const out = new Array(cl.length).fill(null); if (cl.length < n) return out;
+  const a = 2 / (n + 1); let e = 0;
+  for (let i = 0; i < n; i++) e += cl[i]; e /= n; out[n - 1] = e;
+  for (let i = n; i < cl.length; i++) { e = a * cl[i] + (1 - a) * e; out[i] = e; }
+  return out;
+}
+function bbArr(cl, n, k) {
+  const out = new Array(cl.length).fill(null); let sum = 0, sq = 0;
+  for (let i = 0; i < cl.length; i++) {
+    sum += cl[i]; sq += cl[i] * cl[i];
+    if (i >= n) { sum -= cl[i - n]; sq -= cl[i - n] * cl[i - n]; }
+    if (i >= n - 1) { const m = sum / n, sd = Math.sqrt(Math.max(sq / n - m * m, 0)); out[i] = { m, u: m + k * sd, l: m - k * sd }; }
+  }
+  return out;
+}
+function rsiArr(cl, n) {
+  const out = new Array(cl.length).fill(null); if (cl.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const d = cl[i] - cl[i - 1]; if (d >= 0) g += d; else l -= d; }
+  g /= n; l /= n; out[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  for (let i = n + 1; i < cl.length; i++) {
+    const d = cl[i] - cl[i - 1];
+    g = (g * (n - 1) + (d > 0 ? d : 0)) / n; l = (l * (n - 1) + (d < 0 ? -d : 0)) / n;
+    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  }
+  return out;
+}
+
+// --- datos ---
+const chBar = k => ({ time: Math.floor(k[0] / 1000) + chOff, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] });
+function chCompute() {
+  const cl = chBars.map(b => b.close);
+  chA = { ema9: emaArr(cl, 9), ema21: emaArr(cl, 21), ema50: emaArr(cl, 50), bb: bbArr(cl, 20, 2), rsi: rsiArr(cl, 14) };
+  chIdx = new Map(chBars.map((b, i) => [b.time, i]));
+}
+const chVolPt = b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? CH_UP + "66" : CH_DN + "66" });
+const chLine = arr => chBars.map((b, i) => arr[i] == null ? { time: b.time } : { time: b.time, value: arr[i] });
+function chSetAll() {
+  const o = chObj;
+  o.candle.setData(chBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+  o.vol.setData(chBars.map(chVolPt));
+  o.ema9.setData(chLine(chA.ema9)); o.ema21.setData(chLine(chA.ema21)); o.ema50.setData(chLine(chA.ema50));
+  o.bbU.setData(chLine(chA.bb.map(x => x && x.u))); o.bbM.setData(chLine(chA.bb.map(x => x && x.m))); o.bbL.setData(chLine(chA.bb.map(x => x && x.l)));
+  o.rsi.setData(chLine(chA.rsi));
+}
+function chPush(i) {
+  const o = chObj, b = chBars[i], pt = arr => arr[i] == null ? { time: b.time } : { time: b.time, value: arr[i] }, bb = chA.bb[i];
+  o.candle.update({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close });
+  o.vol.update(chVolPt(b));
+  o.ema9.update(pt(chA.ema9)); o.ema21.update(pt(chA.ema21)); o.ema50.update(pt(chA.ema50));
+  o.bbU.update(bb ? { time: b.time, value: bb.u } : { time: b.time });
+  o.bbM.update(bb ? { time: b.time, value: bb.m } : { time: b.time });
+  o.bbL.update(bb ? { time: b.time, value: bb.l } : { time: b.time });
+  o.rsi.update(pt(chA.rsi));
+}
+function chMsg(t) { $("ch-msg").textContent = t; }
+
+async function chLoad() {
+  const seq = ++chSeq, tf = chTf;
+  chOff = (tf === "1D" || tf === "1W") ? 0 : CH_TZ;
+  chMsg("Cargando velas de Binance…"); chHasMore = true; chBars = [];
+  try {
+    const k = await bget(`/api/v3/klines?symbol=BTCUSDT&interval=${CH_TFS[tf]}&limit=500`);
+    if (seq !== chSeq) return;
+    chBars = k.map(chBar); chCompute();
+    chObj.chart.applyOptions({ timeScale: { timeVisible: chOff !== 0 } });
+    chObj.rsiChart.applyOptions({ timeScale: { timeVisible: chOff !== 0 } });
+    chSetAll();
+    const n = chBars.length, vis = clamp(Math.floor(($("chart").clientWidth || 360) / 9), 40, 160);
+    chObj.chart.timeScale().setVisibleLogicalRange({ from: n - vis, to: n + 6 });
+    chLegend(null); chMsg("Binance spot BTC/USDT · rueda o pellizco = zoom · arrastra para mover · se actualiza cada segundo");
+  } catch (e) { if (seq === chSeq) chMsg("No se pudieron cargar las velas: " + (e && e.message ? e.message : "error")); }
+}
+async function chOlder() {
+  if (chLoadingOld || !chHasMore || !chBars.length) return;
+  chLoadingOld = true; const seq = chSeq;
+  try {
+    const endMs = (chBars[0].time - chOff) * 1000 - 1;
+    const k = await bget(`/api/v3/klines?symbol=BTCUSDT&interval=${CH_TFS[chTf]}&limit=500&endTime=${endMs}`);
+    if (seq !== chSeq) return;
+    if (k.length < 500) chHasMore = false;
+    if (!k.length) return;
+    const r = chObj.chart.timeScale().getVisibleLogicalRange(), add = k.length;
+    chBars = k.map(chBar).concat(chBars).slice(-5000); chCompute(); chSetAll();
+    if (r) chObj.chart.timeScale().setVisibleLogicalRange({ from: r.from + add, to: r.to + add });
+  } catch (e) { /* se reintenta al seguir moviendo */ }
+  finally { chLoadingOld = false; }
+}
+async function chPoll() {
+  if (!chObj || chBusy || document.hidden || !chBars.length) return;
+  chBusy = true; const seq = chSeq;
+  try {
+    const k = await bget(`/api/v3/klines?symbol=BTCUSDT&interval=${CH_TFS[chTf]}&limit=2`);
+    if (seq !== chSeq) return;
+    const prevLen = chBars.length;
+    for (const x of k) {
+      const b = chBar(x), last = chBars[chBars.length - 1];
+      if (b.time === last.time) chBars[chBars.length - 1] = b;
+      else if (b.time > last.time) chBars.push(b);
+      else { const j = chIdx.get(b.time); if (j != null) chBars[j] = b; }
+    }
+    chCompute();
+    const n = chBars.length;
+    if (n > prevLen) chPush(n - 2);
+    chPush(n - 1);
+    if (!chCursor) chLegend(null);
+    chMsg("Binance spot BTC/USDT · rueda o pellizco = zoom · arrastra para mover · se actualiza cada segundo");
+  } catch (e) { chMsg("Gráfica sin conexión con Binance, reintentando…"); }
+  finally { chBusy = false; }
+}
+
+// --- leyenda (OHLC + indicadores bajo el cursor) ---
+function chLegend(i) {
+  chCursor = i == null ? null : i;
+  const el = $("ch-legend"); if (!chBars.length) { el.textContent = "Cargando gráfica…"; return; }
+  if (i == null || !chBars[i]) i = chBars.length - 1;
+  const b = chBars[i], up = b.close >= b.open, col = up ? "up-t" : "dn-t", f = x => x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const chg = (b.close / b.open - 1) * 100;
+  let h = `<b>${chTf}</b> · O <span class="${col}">${f(b.open)}</span> H <span class="${col}">${f(b.high)}</span> L <span class="${col}">${f(b.low)}</span> C <span class="${col}">${f(b.close)}</span> <span class="${col}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>`;
+  if (chInd.vol) h += ` · Vol <span style="color:#8896b3">${b.volume.toLocaleString("en-US", { maximumFractionDigits: 1 })}</span>`;
+  const add = (on, name, color, v) => { if (on && v != null) h += ` · <span style="color:${color}">${name} ${f(v)}</span>`; };
+  add(chInd.ema9, "EMA9", "#f0b90b", chA.ema9[i]); add(chInd.ema21, "EMA21", "#c084fc", chA.ema21[i]); add(chInd.ema50, "EMA50", "#38bdf8", chA.ema50[i]);
+  const bb = chA.bb[i]; if (chInd.boll && bb) h += ` · <span style="color:#818cf8">BOLL ${f(bb.u)} / ${f(bb.m)} / ${f(bb.l)}</span>`;
+  if (chInd.rsi && chA.rsi[i] != null) h += ` · <span style="color:#f0b90b">RSI(14) ${chA.rsi[i].toFixed(1)}</span>`;
+  el.innerHTML = h;
+}
+
+// --- controles ---
+function chRenderControls() {
+  $("tf-row").innerHTML = Object.keys(CH_TFS).map(t => `<button class="tf ${t === chTf ? "on" : ""}" data-tf="${t}">${t}</button>`).join("")
+    + `<button class="tf" data-act="zin" title="Acercar">＋</button><button class="tf" data-act="zout" title="Alejar">－</button><button class="tf" data-act="now" title="Ir a la última vela">⏭ Ahora</button>`;
+  $("ind-row").innerHTML = CH_IND_LIST.map(([k, n, c]) => `<button class="ind ${chInd[k] ? "on" : ""}" data-ind="${k}" style="${chInd[k] ? "color:" + c : ""}">${n}</button>`).join("");
+}
+function chVis() {
+  const o = chObj; if (!o) return;
+  o.vol.applyOptions({ visible: !!chInd.vol });
+  o.candle.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: chInd.vol ? 0.24 : 0.06 } });
+  for (const k of ["ema9", "ema21", "ema50"]) o[k].applyOptions({ visible: !!chInd[k] });
+  for (const k of ["bbU", "bbM", "bbL"]) o[k].applyOptions({ visible: !!chInd.boll });
+  $("rsi").style.display = chInd.rsi ? "block" : "none";
+  if (chInd.rsi) setTimeout(() => { try { const r = o.chart.timeScale().getVisibleLogicalRange(); if (r) o.rsiChart.timeScale().setVisibleLogicalRange(r); } catch (e) {} }, 60);
+  chLegend(chCursor);
+}
+function chZoom(f) {
+  if (!chObj) return;
+  const ts = chObj.chart.timeScale(), r = ts.getVisibleLogicalRange(); if (!r) return;
+  const w = (r.to - r.from) * f; ts.setVisibleLogicalRange({ from: r.to - w, to: r.to });
+}
+$("tf-row").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.tf) { chTf = b.dataset.tf; try { localStorage.setItem("chucky_ch_tf", chTf); } catch (x) {} chRenderControls(); if (chObj) chLoad(); }
+  else if (b.dataset.act === "zin") chZoom(0.6);
+  else if (b.dataset.act === "zout") chZoom(1.6);
+  else if (b.dataset.act === "now" && chObj) chObj.chart.timeScale().scrollToRealTime();
+});
+$("ind-row").addEventListener("click", e => {
+  const b = e.target.closest("button[data-ind]"); if (!b) return;
+  chInd[b.dataset.ind] = !chInd[b.dataset.ind];
+  try { localStorage.setItem("chucky_ch_ind", JSON.stringify(chInd)); } catch (x) {}
+  chRenderControls(); chVis();
+});
+
+function chLoadLib() {
+  if (globalThis.LightweightCharts) return Promise.resolve();
+  return new Promise((res, rej) => {
+    let i = 0;
+    const next = () => {
+      if (i >= CH_LIBS.length) return rej(new Error("no se pudo cargar la librería de gráficas (¿sin internet o bloqueada?)"));
+      const s = document.createElement("script"); s.src = CH_LIBS[i++];
+      s.onload = () => globalThis.LightweightCharts ? res() : next();
+      s.onerror = () => { s.remove(); next(); };
+      document.head.appendChild(s);
+    };
+    next();
+  });
+}
+function chOpts(extra) {
+  return Object.assign({
+    autoSize: true,
+    layout: { background: { type: "solid", color: "#111a2e" }, textColor: "#8896b3", fontSize: 11 },
+    grid: { vertLines: { color: "#18233b" }, horzLines: { color: "#18233b" } },
+    crosshair: { mode: 0 },
+    rightPriceScale: { borderColor: "#1e2a44", minimumWidth: 72 },
+    timeScale: { borderColor: "#1e2a44", timeVisible: true, secondsVisible: false, rightOffset: 6, barSpacing: 8, minBarSpacing: 2 },
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true }
+  }, extra || {});
+}
+async function chartInit() {
+  chRenderControls();
+  try { await chLoadLib(); } catch (e) { chMsg(e.message); $("ch-legend").textContent = "Gráfica no disponible"; return; }
+  const LW = globalThis.LightweightCharts;
+  const chart = LW.createChart($("chart"), chOpts());
+  const rsiChart = LW.createChart($("rsi"), chOpts());
+  const line = (c, w, st) => chart.addLineSeries({ color: c, lineWidth: w || 1, lineStyle: st || 0, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  const candle = chart.addCandlestickSeries({ upColor: CH_UP, downColor: CH_DN, borderVisible: false, wickUpColor: CH_UP, wickDownColor: CH_DN, priceLineVisible: true });
+  const vol = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
+  chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+  const rsi = rsiChart.addLineSeries({ color: "#f0b90b", lineWidth: 1, priceLineVisible: false, lastValueVisible: true, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
+  for (const p of [70, 30]) rsi.createPriceLine({ price: p, color: "#475569", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "" });
+  chObj = { chart, rsiChart, candle, vol, rsi,
+    ema9: line("#f0b90b"), ema21: line("#c084fc"), ema50: line("#38bdf8"),
+    bbU: line("#818cf8"), bbM: line("#f97316", 1, 2), bbL: line("#818cf8") };
+  let syncing = false;
+  const link = (a, b) => a.timeScale().subscribeVisibleLogicalRangeChange(r => {
+    if (!r || syncing) return; syncing = true;
+    try { b.timeScale().setVisibleLogicalRange(r); } catch (e) {} finally { syncing = false; }
+  });
+  link(chart, rsiChart); link(rsiChart, chart);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r && r.from < 15) chOlder(); });
+  const cross = p => chLegend(p && p.time != null && chIdx.has(p.time) ? chIdx.get(p.time) : null);
+  chart.subscribeCrosshairMove(cross); rsiChart.subscribeCrosshairMove(cross);
+  chVis();
+  await chLoad();
+  chVis();
+  setInterval(chPoll, 1000);
+}
+
 // ---------------- ESTADO / BUCLES ----------------
 function setStatus() {
   const bOk = Date.now() - lastBinanceOk < 10000;
@@ -729,10 +1002,12 @@ updateMetrics();
 globalThis.__radar = { analyze, verdict, checkDirection };
 if (typeof document !== "undefined" && document.getElementById("price")) {
   btcTick();   setInterval(btcTick, REFRESH_MS);
-  kalshiTick(); setInterval(kalshiTick, REFRESH_MS);
+  kalshiTick(); setInterval(() => { if (!document.hidden) kalshiTick(); }, KALSHI_MS);
   flowRefresh(); setInterval(flowRefresh, REFRESH_MS);
   hoursRefresh(); setInterval(hoursRefresh, 60000);
   chainRefresh(); setInterval(chainRefresh, 15000);
+  chartInit();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { btcTick(); kalshiTick(); flowRefresh(); chPoll(); } });
   setInterval(() => { settlePending(); paintLive(); }, 1000);   // cuenta regresiva y edades en vivo
 }
 </script>
