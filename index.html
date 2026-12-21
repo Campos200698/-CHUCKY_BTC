@@ -727,8 +727,8 @@ const CH_LIBS = [
   "https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.0/lightweight-charts.standalone.production.js"
 ];
 const CH_TFS = { "1m": "1m", "5m": "5m", "15m": "15m", "1H": "1h", "4H": "4h", "1D": "1d", "1W": "1w" };
-const CH_IND_LIST = [["vol", "Vol", "#8896b3"], ["ema9", "EMA 9", "#f0b90b"], ["ema21", "EMA 21", "#c084fc"], ["ema50", "EMA 50", "#38bdf8"], ["boll", "BOLL", "#818cf8"], ["rsi", "RSI", "#f0b90b"]];
-const CH_IND_DEF = { vol: true, ema9: true, ema21: true, ema50: false, boll: false, rsi: false };
+const CH_IND_LIST = [["vol", "Vol", "#8896b3"], ["ema9", "EMA 9", "#f0b90b"], ["ema21", "EMA 21", "#c084fc"], ["ema50", "EMA 50", "#38bdf8"], ["boll", "BOLL", "#818cf8"], ["rsi", "RSI", "#f0b90b"], ["target", "Target", "#e6ebf5"]];
+const CH_IND_DEF = { vol: true, ema9: true, ema21: true, ema50: false, boll: false, rsi: false, target: true };
 const CH_TZ = -new Date().getTimezoneOffset() * 60;   // las velas se muestran en tu hora local
 const CH_UP = "#0ecb81", CH_DN = "#f6465d";
 let chTf = "15m", chInd = Object.assign({}, CH_IND_DEF), chBars = [], chOff = CH_TZ, chIdx = new Map(), chA = {};
@@ -861,6 +861,7 @@ function chLegend(i) {
   const add = (on, name, color, v) => { if (on && v != null) h += ` · <span style="color:${color}">${name} ${f(v)}</span>`; };
   add(chInd.ema9, "EMA9", "#f0b90b", chA.ema9[i]); add(chInd.ema21, "EMA21", "#c084fc", chA.ema21[i]); add(chInd.ema50, "EMA50", "#38bdf8", chA.ema50[i]);
   const bb = chA.bb[i]; if (chInd.boll && bb) h += ` · <span style="color:#818cf8">BOLL ${f(bb.u)} / ${f(bb.m)} / ${f(bb.l)}</span>`;
+  if (chInd.target && kMarket) h += ` · <span style="color:#e6ebf5">Target ${f(kMarket.strike)}${B ? " (BTC " + usd(B.price - kMarket.strike, 1) + ")" : ""}</span>`;
   if (chInd.rsi && chA.rsi[i] != null) h += ` · <span style="color:#f0b90b">RSI(14) ${chA.rsi[i].toFixed(1)}</span>`;
   el.innerHTML = h;
 }
@@ -877,9 +878,20 @@ function chVis() {
   o.candle.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: chInd.vol ? 0.24 : 0.06 } });
   for (const k of ["ema9", "ema21", "ema50"]) o[k].applyOptions({ visible: !!chInd[k] });
   for (const k of ["bbU", "bbM", "bbL"]) o[k].applyOptions({ visible: !!chInd.boll });
+  chTarget();
   $("rsi").style.display = chInd.rsi ? "block" : "none";
   if (chInd.rsi) setTimeout(() => { try { const r = o.chart.timeScale().getVisibleLogicalRange(); if (r) o.rsiChart.timeScale().setVisibleLogicalRange(r); } catch (e) {} }, 60);
   chLegend(chCursor);
+}
+// Línea del Target (strike del contrato de Kalshi) sobre las velas, como en Kalshi Pro.
+function chTarget() {
+  const o = chObj; if (!o) return;
+  if (!chInd.target || !kMarket) { if (o.tline) { try { o.candle.removePriceLine(o.tline); } catch (e) {} o.tline = null; o.tk = null; } return; }
+  const title = "Target " + mmss(Math.max(kMarket.close - Date.now() / 1000, 0));
+  if (o.tline && o.tk === kMarket.ticker) { o.tline.applyOptions({ title }); return; }
+  if (o.tline) { try { o.candle.removePriceLine(o.tline); } catch (e) {} }
+  o.tline = o.candle.createPriceLine({ price: kMarket.strike, color: "#e6ebf5", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title });
+  o.tk = kMarket.ticker;
 }
 function chZoom(f) {
   if (!chObj) return;
@@ -933,7 +945,15 @@ async function chartInit() {
   const chart = LW.createChart($("chart"), chOpts());
   const rsiChart = LW.createChart($("rsi"), chOpts());
   const line = (c, w, st) => chart.addLineSeries({ color: c, lineWidth: w || 1, lineStyle: st || 0, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-  const candle = chart.addCandlestickSeries({ upColor: CH_UP, downColor: CH_DN, borderVisible: false, wickUpColor: CH_UP, wickDownColor: CH_DN, priceLineVisible: true });
+  const candle = chart.addCandlestickSeries({ upColor: CH_UP, downColor: CH_DN, borderVisible: false, wickUpColor: CH_UP, wickDownColor: CH_DN, priceLineVisible: true,
+    autoscaleInfoProvider: orig => {   // que el Target siempre quede dentro de la escala
+      const r = orig();
+      if (r && r.priceRange && chInd.target && kMarket && B && Math.abs(kMarket.strike / B.price - 1) < 0.01) {
+        r.priceRange.minValue = Math.min(r.priceRange.minValue, kMarket.strike);
+        r.priceRange.maxValue = Math.max(r.priceRange.maxValue, kMarket.strike);
+      }
+      return r;
+    } });
   const vol = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
   chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
   const rsi = rsiChart.addLineSeries({ color: "#f0b90b", lineWidth: 1, priceLineVisible: false, lastValueVisible: true, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
@@ -1008,7 +1028,7 @@ if (typeof document !== "undefined" && document.getElementById("price")) {
   chainRefresh(); setInterval(chainRefresh, 15000);
   chartInit();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { btcTick(); kalshiTick(); flowRefresh(); chPoll(); } });
-  setInterval(() => { settlePending(); paintLive(); }, 1000);   // cuenta regresiva y edades en vivo
+  setInterval(() => { settlePending(); paintLive(); chTarget(); }, 1000);   // cuenta regresiva y edades en vivo
 }
 </script>
 <script>
