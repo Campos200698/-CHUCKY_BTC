@@ -124,3 +124,991 @@ ul{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.7}
     <div id="advanced-sensors" style="margin-top:8px"><div class="row"><span>Soporte / resistencia</span><b>Esperando datos…</b></div></div>
     <div class="note">Las temporalidades superiores confirman o contradicen la señal de 1 minuto. Los niveles son estimaciones técnicas calculadas con velas recientes, no garantías.</div>
   </div>
+
+  <div class="card">
+    <div class="ttl">🟠 Kalshi · BTC 15 min <small id="k-age"></small></div>
+    <div id="k-body" style="font-size:14px;color:var(--mut)">Cargando…</div>
+  </div>
+
+  <div class="card">
+    <div class="ttl">🧮 La fórmula del cierre <small>BTC vs strike</small></div>
+    <div id="f-body" style="font-size:14px;color:var(--mut)">Esperando datos…</div>
+  </div>
+
+  <div class="card">
+    <div class="ttl">🐋 Ballenas y libro <small>Binance · 60 s</small></div>
+    <div id="fl-body" style="font-size:14px;color:var(--mut)">Cargando…</div>
+  </div>
+
+  <div class="card">
+    <div class="ttl">🕐 Bitcoin hora a hora <small>tendencia</small></div>
+    <div id="h-body" style="font-size:14px;color:var(--mut)">Cargando…</div>
+  </div>
+
+  <div class="card">
+    <div class="ttl">⛓️ Bloques de Bitcoin en vivo <small>mempool.space</small></div>
+    <div id="c-body" style="font-size:14px;color:var(--mut)">Cargando…</div>
+  </div>
+
+  <div class="card">
+    <div class="row"><span>Vela actual</span><b id="s-candle">—</b></div>
+    <div class="row"><span>Movimiento rápido</span><b id="s-fast">—</b></div>
+    <div class="row"><span>Momentum 3 velas</span><b id="s-mom">—</b></div>
+    <div class="row"><span>Flujo comprador</span><b id="s-flow">—</b></div>
+    <div class="row"><span>EMA 9 / EMA 21</span><b id="s-ema">—</b></div>
+  </div>
+
+  <div class="card" id="analytics-card">
+    <div class="ttl">📊 Rendimiento simulado</div>
+    <div class="kgrid">
+      <div class="kcell"><div class="muted">Señales cerradas</div><div class="metric" id="m-total">0</div></div>
+      <div class="kcell"><div class="muted">Acierto</div><div class="metric" id="m-win">—</div></div>
+      <div class="kcell"><div class="muted">Resultado neto</div><div class="metric" id="m-pnl">$0.00</div></div>
+      <div class="kcell"><div class="muted">Racha de pérdidas</div><div class="metric" id="m-loss">0</div></div>
+    </div>
+    <div class="muted" style="margin-top:9px">Simulación educativa: $10 fijos por señal, comprando al ask de Kalshi con la comisión estimada incluida. Las señales se cierran solas al vencer el contrato (precio de Binance, aproximado); también puedes marcarlas a mano. No son operaciones reales.</div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <b>🧾 Historial y resultados</b><button class="btn alt" id="reset-history">Borrar historial</button>
+    </div>
+    <div id="hist-list" class="hist" style="margin-top:8px">Aún no hay señales.</div>
+  </div>
+
+  <div class="card">
+    <b>🛡️ Control de señales</b>
+    <div class="row"><span>Estado</span><b class="good">Activo · sin pausa por pérdidas</b></div>
+    <div class="row"><span>Importe simulado por señal</span><b>$10.00</b></div>
+  </div>
+
+  <div class="foot full">Solo informativo. No es consejo financiero ni garantiza ganancias.<br>Datos: Binance, Kalshi y mempool.space · se actualiza cada 3 s</div>
+</div>
+
+<script>
+// ---------------- CONFIGURACION ----------------
+const REFRESH_MS = 3000;
+const KALSHI_MS = 1000;
+const MIN_CONFIRMATIONS = 3;
+const MIN_LIVE_MOVE = 0.00015;
+const VOLATILITY_MOVE_FACTOR = 0.20;
+const FAST_MOVE_FACTOR = 1.0;
+const FAST_MIN_MOVE = 0.0003;
+const HOSTS = [
+  "https://data-api.binance.vision",
+  "https://api.binance.us",
+  "https://api1.binance.us",
+  "https://api2.binance.us",
+  "https://api.binance.com"
+];
+const WHALE_BTC = 0.5;
+const MAX_PAYABLE_ASK = 0.96;
+
+let hostIdx = 0;
+let btcBusy = false, btcErr = null;
+const history = [];
+const STORAGE_KEY = "chucky_btc_signal_history_v2";
+const RESUME_KEY = "chucky_btc_resume_ts";
+const SIM_STAKE = 10;
+const MAX_LOSS_STREAK = Infinity;
+let pausedByLosses = false;
+let resumeTs = 0;
+try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); if (Array.isArray(saved)) history.push(...saved.slice(0, 100)); } catch (e) {}
+try { resumeTs = Number(localStorage.getItem(RESUME_KEY)) || 0; } catch (e) {}
+
+// ---------------- UTILIDADES ----------------
+const $ = id => document.getElementById(id);
+const pct = (x, d = 2) => (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
+const money = x => "$" + x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const usd = (x, d = 0) => (x < 0 ? "-" : "+") + "$" + Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ago = s => s < 60 ? Math.max(0, Math.round(s)) + " s" : s < 3600 ? Math.floor(s / 60) + " min" : Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min";
+const mmss = s => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+async function jget(url, ms = 8000) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: c.signal, cache: "no-store", headers: { "Accept": "application/json" } });
+    if (!r.ok) throw new Error("HTTP " + r.status + " en " + new URL(url).hostname);
+    const data = await r.json();
+    if (data && !Array.isArray(data) && data.code && data.msg) throw new Error(data.msg);
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") throw new Error("Tiempo de espera agotado: " + new URL(url).hostname);
+    throw e;
+  } finally { clearTimeout(t); }
+}
+async function bget(path) {
+  let err;
+  for (let k = 0; k < HOSTS.length; k++) {
+    const i = (hostIdx + k) % HOSTS.length;
+    try { const d = await jget(HOSTS[i] + path); hostIdx = i; return d; } catch (e) { err = e; }
+  }
+  throw err;
+}
+
+// ---------------- HISTORIAL Y METRICAS ----------------
+function saveHistory() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(history.slice(0, 100))); } catch (e) {} }
+function lossStreak() {
+  let n = 0;
+  for (const h of history) {
+    if ((h.ts || 0) <= resumeTs) break;
+    if (h.result === "LOSS") n++; else if (h.result === "WIN") break;
+  }
+  return n;
+}
+function simPnl(win, ask) {
+  const a = clamp(Number(ask) || 0.5, 0.02, 0.98), n = SIM_STAKE / a, fee = n * kFee(a);
+  return win ? n * (1 - a) - fee : -SIM_STAKE - fee;
+}
+function settle(h, finalPrice, auto) {
+  const yes = h.dir === "greater" ? finalPrice > h.strike : finalPrice < h.strike;
+  const win = h.contract === "YES" ? yes : !yes;
+  h.result = win ? "WIN" : "LOSS"; h.pnl = simPnl(win, h.ask); h.auto = !!auto; h.final = finalPrice;
+}
+function updateMetrics() {
+  const done = history.filter(h => h.result === "WIN" || h.result === "LOSS");
+  const wins = done.filter(h => h.result === "WIN").length;
+  const pnl = done.reduce((a, h) => a + (Number(h.pnl) || 0), 0);
+  $("m-total").textContent = done.length;
+  $("m-win").textContent = done.length ? (wins / done.length * 100).toFixed(1) + "%" : "—";
+  $("m-pnl").textContent = (pnl < 0 ? "-" : "") + "$" + Math.abs(pnl).toFixed(2);
+  $("m-pnl").className = "metric " + (pnl > 0 ? "good" : pnl < 0 ? "bad" : "");
+  const streak = lossStreak(); $("m-loss").textContent = streak;
+  pausedByLosses = streak >= MAX_LOSS_STREAK;
+  renderHistory();
+}
+function renderHistory() {
+  const el = $("hist-list");
+  if (!history.length) { el.textContent = "Aún no hay señales."; return; }
+  el.innerHTML = history.slice(0, 12).map((h, i) => {
+    const res = h.result === "WIN" ? "GANADA" : h.result === "LOSS" ? "PERDIDA" : "PENDIENTE";
+    const extra = h.contract ? ` · ${h.contract}${h.ask ? " a " + (h.ask * 100).toFixed(0) + "¢" : ""}` : "";
+    const how = h.auto ? " · auto" : "";
+    return `<div class="signal-item"><div style="display:flex;justify-content:space-between;gap:8px"><b class="${h.side === "SUBE" ? "up-t" : "dn-t"}">${esc(h.side)} · ${money(h.price)}</b><span>${esc(h.time)}</span></div><div class="muted">${esc(h.market || "Señal BTC")}${extra} · ${res}${h.pnl != null ? " · " + (h.pnl >= 0 ? "+" : "-") + "$" + Math.abs(Number(h.pnl)).toFixed(2) : ""}${how}</div>${h.result === "PENDING" ? `<div class="signal-actions"><button class="btn" data-result="WIN" data-index="${i}">Marcar ganada</button><button class="btn red" data-result="LOSS" data-index="${i}">Marcar perdida</button></div>` : ""}</div>`;
+  }).join("");
+}
+
+// ---------------- DATOS BTC ----------------
+function ema(values, span) {
+  const a = 2 / (span + 1);
+  let e = values[0];
+  for (let i = 1; i < values.length; i++) e = a * values[i] + (1 - a) * e;
+  return e;
+}
+function sampleStd(arr) {
+  const n = arr.length, m = arr.reduce((s, x) => s + x, 0) / n;
+  return Math.sqrt(arr.reduce((s, x) => s + (x - m) ** 2, 0) / (n - 1));
+}
+async function fetchKlines() {
+  const data = await bget("/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=100");
+  if (!Array.isArray(data) || data.length < 65) throw new Error("Binance respondió, pero no envió suficientes velas BTC/USDT");
+  return data;
+}
+
+function analyze(raw) {
+  if (!Array.isArray(raw) || raw.length < 65) throw new Error("Datos insuficientes");
+  const open = raw.map(k => +k[1]), close = raw.map(k => +k[4]);
+  const vol = raw.map(k => +k[5]), taker = raw.map(k => +k[9]);
+
+  const closed = close.slice(0, -1);
+  const liveOpen = open[open.length - 1], live = close[close.length - 1];
+  const rets = [];
+  for (let i = 1; i < closed.length; i++) rets.push(Math.log(closed[i] / closed[i - 1]));
+  const volatility = sampleStd(rets.slice(-60));
+
+  const n = closed.length;
+  const momentum = closed[n - 1] / closed[n - 4] - 1;
+
+  const recent = closed.slice(-3).concat([liveOpen]);
+  const drop = live / Math.max(...recent) - 1;
+  const rise = live / Math.min(...recent) - 1;
+  const fastMin = Math.max(FAST_MIN_MOVE, volatility * FAST_MOVE_FACTOR);
+  let fastDir = null, fastMove = 0;
+  if (-drop >= fastMin && -drop >= rise) { fastDir = "DOWN"; fastMove = drop; }
+  else if (rise >= fastMin) { fastDir = "UP"; fastMove = rise; }
+
+  const tv = vol.slice(-3).reduce((s, x) => s + x, 0);
+  const buyRatio = tv > 0 ? taker.slice(-3).reduce((s, x) => s + x, 0) / tv : 0.5;
+
+  const candleChange = live / liveOpen - 1;
+  const candleDir = live > liveOpen ? "UP" : live < liveOpen ? "DOWN" : "NEUTRAL";
+
+  const priorMomentum = closed[n - 4] / closed[n - 7] - 1;
+  const closedCandles = raw.slice(0, -1).map(k => ({ high:+k[2], low:+k[3] }));
+  return {
+    price: live, volatility, momentum, priorMomentum, fastMove, fastDir, buyRatio,
+    ema9: ema(closed, 9), ema21: ema(closed, 21),
+    candleChange, candleDir, closedCandles,
+    series: closed.slice(-30).concat([live]),
+  };
+}
+
+// ---------------- CONFIRMACION MULTI-TEMPORALIDAD ----------------
+let TF = { "1m": null, "5m": null, "15m": null }, tfErr = null, tfAt = 0;
+function trendFromKlines(raw) {
+  if (!Array.isArray(raw) || raw.length < 30) throw new Error("Velas insuficientes");
+  const closed = raw.slice(0, -1), cl = closed.map(k => +k[4]);
+  const e9 = ema(cl, 9), e21 = ema(cl, 21), last = cl[cl.length - 1];
+  const change = last / cl[Math.max(0, cl.length - 4)] - 1;
+  const dir = last > e9 && e9 > e21 && change > 0 ? "UP" : last < e9 && e9 < e21 && change < 0 ? "DOWN" : "NEUTRAL";
+  return { dir, change, price: last, ema9: e9, ema21: e21 };
+}
+async function multiTfRefresh() {
+  try {
+    const [a,b,c] = await Promise.all([
+      bget("/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=80"),
+      bget("/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=80"),
+      bget("/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=80")
+    ]);
+    TF = { "1m": trendFromKlines(a), "5m": trendFromKlines(b), "15m": trendFromKlines(c) };
+    tfAt = Date.now(); tfErr = null;
+    if (B) renderAdvanced(B);
+  } catch(e) { tfErr = e.message || "error"; }
+}
+function levelsAndAcceleration(b) {
+  const a = b.closedCandles || [];
+  const recent = a.slice(-30);
+  const support = recent.length ? Math.min(...recent.map(x => x.low)) : NaN;
+  const resistance = recent.length ? Math.max(...recent.map(x => x.high)) : NaN;
+  const m1 = b.momentum || 0;
+  const prior = b.priorMomentum || 0;
+  return { support, resistance, acceleration: m1 - prior };
+}
+function renderAdvanced(b) {
+  const names = ["1m","5m","15m"];
+  $("tf-sensors").innerHTML = names.map(t => {
+    const x = TF[t], label = x ? x.dir === "UP" ? "SUBE" : x.dir === "DOWN" ? "BAJA" : "NEUTRAL" : "—";
+    const cls = x && x.dir === "UP" ? "good" : x && x.dir === "DOWN" ? "bad" : "";
+    return `<div class="kcell"><div class="muted">${t.toUpperCase()}</div><div class="kmid ${cls}">${label}</div><div class="muted">${x ? pct(x.change,2) : "sin datos"}</div></div>`;
+  }).join("");
+  const z = levelsAndAcceleration(b), fmt = x => isFinite(x) ? money(x) : "—";
+  const accel = z.acceleration > 0.00005 ? "acelerando al alza" : z.acceleration < -0.00005 ? "acelerando a la baja" : "sin aceleración clara";
+  const tfFresh = Date.now() - tfAt < 45000;
+  $("advanced-sensors").innerHTML = `<div class="row"><span>Soporte estimado (30 velas 1m)</span><b>${fmt(z.support)}</b></div>`
+    + `<div class="row"><span>Resistencia estimada (30 velas 1m)</span><b>${fmt(z.resistance)}</b></div>`
+    + `<div class="row"><span>Aceleración del momentum</span><b>${accel}</b></div>`
+    + `<div class="row"><span>Estado de temporalidades</span><b class="${tfFresh ? "good" : "warn-t"}">${tfFresh ? "datos recientes" : tfErr ? "error de datos" : "actualizando"}</b></div>`;
+}
+
+// ---------------- DETECTOR SUBE / BAJA ----------------
+function checkDirection(b, dir) {
+  const up = dir === "UP", s = up ? 1 : -1, conf = [];
+  const minMove = Math.max(MIN_LIVE_MOVE, b.volatility * VOLATILITY_MOVE_FACTOR);
+  const strong = Math.abs(b.candleChange) >= minMove;
+  const candleOk = b.candleDir === dir && strong;
+  const fastOk = b.fastDir === dir;
+
+  if (b.candleDir !== dir && b.candleDir !== "NEUTRAL" && strong) return [false, 0, []];
+  if (!(candleOk || fastOk)) return [false, 0, []];
+
+  if (candleOk) conf.push("Vela " + (up ? "alcista" : "bajista"));
+  if (fastOk) conf.push((up ? "Subida" : "Caída") + " rápida " + pct(b.fastMove, 3));
+  if (b.momentum * s > 0) conf.push("Momentum 3 velas " + (up ? "positivo" : "negativo"));
+  if ((b.buyRatio - 0.5) * s > 0.02) conf.push("Flujo " + (up ? "comprador" : "vendedor"));
+  if ((b.price - b.ema9) * s > 0) conf.push("Precio " + (up ? "sobre" : "bajo") + " EMA9");
+  if ((b.ema9 - b.ema21) * s > 0) conf.push("EMA9 " + (up ? "sobre" : "bajo") + " EMA21");
+
+  const momentumOk = b.momentum * s > 0 || fastOk;
+  const higher = [TF["5m"], TF["15m"]].filter(Boolean);
+  const aligned = higher.filter(x => x.dir === dir).length;
+  const opposed = higher.filter(x => x.dir !== "NEUTRAL" && x.dir !== dir).length;
+  if (higher.length === 2) {
+    if (opposed === 2) return [false, conf.length, conf.concat("Temporalidades 5m/15m contradicen")];
+    if (aligned) conf.push("Confirmación de " + aligned + "/2 temporalidades superiores");
+  }
+  return [conf.length >= MIN_CONFIRMATIONS && momentumOk, conf.length, conf];
+}
+function verdict(b) {
+  const u = checkDirection(b, "UP"), d = checkDirection(b, "DOWN");
+  if (d[0] && (!u[0] || d[1] >= u[1])) return ["BAJA", d[2]];
+  if (u[0]) return ["SUBE", u[2]];
+  return ["SIN SEÑAL", (u[1] >= d[1] ? u : d)[2]];
+}
+
+// ---------------- ESTADO COMPARTIDO ----------------
+let B = null, S = "SIN SEÑAL", lastBinanceOk = 0;
+let F = null, flowErr = null, flowOk = 0;
+let H = null, hourErr = null;
+let C = null, chainErr = null, blockFlash = 0;
+
+// ---------------- PANTALLA: PRECIO Y SEÑAL ----------------
+function sparkline(series, color) {
+  const w = 360, h = 70, lo = Math.min(...series), hi = Math.max(...series), span = (hi - lo) || 1;
+  const pts = series.map((p, i) =>
+    (i * w / (series.length - 1)).toFixed(1) + "," + (h - 6 - (p - lo) / span * (h - 12)).toFixed(1)).join(" ");
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+}
+
+function render(b, state, reasons) {
+  const c5 = b.series[b.series.length - 1] / b.series[b.series.length - 6] - 1;
+  const col = c5 >= 0 ? "var(--up)" : "var(--dn)";
+  document.title = (state === "SUBE" ? "▲ " : state === "BAJA" ? "▼ " : "") + money(b.price) + " · CHUCKY_BTC";
+  $("price").textContent = money(b.price);
+  $("chg").textContent = pct(c5, 3) + " en 5 min";
+  $("chg").style.color = col;
+  $("spark").innerHTML = sparkline(b.series, c5 >= 0 ? "#22c55e" : "#ef4444");
+
+  const v = $("verdict");
+  v.className = "verdict " + (state === "SUBE" ? "up" : state === "BAJA" ? "dn" : "");
+  v.textContent = state === "SUBE" ? "📈 SUBE" : state === "BAJA" ? "📉 BAJA" : "⏳ SIN SEÑAL";
+  $("reasons").innerHTML = reasons.length ? reasons.map(r => `<li>✔️ ${esc(r)}</li>`).join("") : "<li>—</li>";
+
+  $("s-candle").textContent = pct(b.candleChange, 3);
+  $("s-fast").textContent = pct(b.fastMove, 3) + (b.fastDir ? " ⚡" : "");
+  $("s-mom").textContent = pct(b.momentum, 3);
+  $("s-flow").textContent = (b.buyRatio * 100).toFixed(1) + "%";
+  $("s-ema").textContent = Math.round(b.ema9).toLocaleString("en-US") + " / " + Math.round(b.ema21).toLocaleString("en-US");
+  renderAdvanced(b);
+}
+
+// Registra UNA señal por contrato de Kalshi, cuando hay dirección y un precio pagable.
+function maybeRecordSignal(b, state) {
+  if (state !== "SUBE" && state !== "BAJA") return;
+  if (!kMarket || !kBook || Date.now() - lastBinanceOk > 10000 || Date.now() / 1000 - kBookAt > 10) return;
+  const now = Date.now() / 1000;
+  if (kMarket.close - now <= MIN_SECONDS_LEFT) return;
+  if (history.some(h => h.market === kMarket.ticker)) return;
+  const up = state === "SUBE";
+  const contract = (kMarket.dir === "greater") === up ? "YES" : "NO";
+  const ask = contract === "YES" ? kBook.yesAsk : kBook.noAsk;
+  if (!(ask > 0.02 && ask <= MAX_PAYABLE_ASK)) return;
+  history.unshift({
+    ts: Date.now(), time: new Date().toLocaleTimeString("es-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+    side: state, price: b.price, result: "PENDING",
+    market: kMarket.ticker, strike: kMarket.strike, dir: kMarket.dir, close: kMarket.close, contract, ask
+  });
+  history.length = Math.min(history.length, 100); saveHistory(); updateMetrics();
+  try { navigator.vibrate && navigator.vibrate(state === "BAJA" ? [200, 100, 200] : 200); } catch (e) {}
+}
+
+// Cierra solas las señales cuyo contrato ya venció (precio de Binance, aproximado).
+function settlePending() {
+  if (!B || Date.now() - lastBinanceOk > 10000) return;
+  const now = Date.now() / 1000; let changed = false;
+  for (const h of history) {
+    if (h.result !== "PENDING" || !h.close || !h.contract || !isFinite(h.strike)) continue;
+    if (now >= h.close && now - h.close <= 90) { settle(h, B.price, true); changed = true; }
+  }
+  if (changed) { saveHistory(); updateMetrics(); }
+}
+
+// ---------------- KALSHI ----------------
+const KALSHI_PROXY = "https://kalshi-proxy.oc896007.workers.dev";
+const MIN_SECONDS_LEFT = 45, SETTLEMENT_WINDOW_SECONDS = 60, PROB_SHRINK = 0.80;
+const FEE_RATE = 0.07, COST_BUFFER = 0.01, MIN_EDGE = 0.04, MAX_EDGE = 0.25;
+let kMarket = null, kBook = null, kMarketsAt = 0, kBookAt = 0, kError = null, kBusy = false;
+
+const kFee = p => Math.ceil(FEE_RATE * p * (1 - p) * 100 - 1e-9) / 100;
+
+function erf(x) {
+  const s = Math.sign(x); x = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * x);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return s * y;
+}
+const normalCdf = z => 0.5 * (1 + erf(z / Math.SQRT2));
+
+function estimateProbYes(price, volatility, strike, seconds, dir) {
+  const sigma = volatility * Math.sqrt(Math.max(Math.max(seconds, SETTLEMENT_WINDOW_SECONDS) / 60, 0.05));
+  let p = normalCdf(Math.log(price / strike) / sigma);
+  p = 0.5 + (p - 0.5) * PROB_SHRINK;
+  return dir === "less" ? 1 - p : p;
+}
+
+const kget = path => jget(KALSHI_PROXY + path, 4000);
+
+function levels(ls, dollars) {
+  const out = [];
+  for (const l of ls || []) {
+    const p0 = parseFloat(l[0]), sz = parseFloat(l[1]), p = dollars ? p0 : p0 / 100;
+    if (p > 0 && p < 1 && sz >= 0) out.push([p, sz]);
+  }
+  return out;
+}
+function parseBook(d) {
+  let yes, no, dollars;
+  if (d && d.orderbook_fp && typeof d.orderbook_fp === "object") {
+    const b = d.orderbook_fp; dollars = true;
+    yes = b.yes_dollars || b.yes || []; no = b.no_dollars || b.no || [];
+  } else {
+    const b = (d && d.orderbook) || {}; dollars = false;
+    yes = b.yes || []; no = b.no || [];
+  }
+  const yv = levels(yes, dollars), nv = levels(no, dollars);
+  if (!yv.length || !nv.length) return null;
+  const best = a => a.reduce((m, x) => (x[0] > m[0] ? x : m));
+  const [yb, ybs] = best(yv), [nb, nbs] = best(nv);
+  return { yesBid: yb, noBid: nb, yesAsk: 1 - nb, noAsk: 1 - yb, yesSize: nbs, noSize: ybs, src: "libro" };
+}
+function mval(m, base) {
+  const d = m[base + "_dollars"]; if (d != null && d !== "") return parseFloat(d);
+  const c = m[base]; if (c != null && c !== "") return parseFloat(c) / 100;
+  return NaN;
+}
+function bookFromMarket(m) {
+  if (!m) return null;
+  const yb = mval(m, "yes_bid"), ya = mval(m, "yes_ask"), nb = mval(m, "no_bid"), na = mval(m, "no_ask");
+  const ok = x => isFinite(x) && x > 0 && x < 1;
+  const yesBid = ok(yb) ? yb : ok(na) ? 1 - na : NaN, yesAsk = ok(ya) ? ya : ok(nb) ? 1 - nb : NaN;
+  if (!ok(yesBid) || !ok(yesAsk)) return null;
+  return { yesBid, yesAsk, noBid: 1 - yesAsk, noAsk: 1 - yesBid, yesSize: NaN, noSize: NaN, src: "mercado" };
+}
+
+let kListBusy = false;
+async function kMarketsRefresh() {
+  const now = Date.now() / 1000;
+  {
+    {
+      const d = await kget("/markets?series_ticker=KXBTC15M&status=open&limit=100");
+      let best = null;
+      for (const m of d.markets || []) {
+        const close = Date.parse(m.close_time || m.expected_expiration_time) / 1000;
+        const st = String(m.strike_type || "").toLowerCase();
+        const strike = parseFloat(m.floor_strike != null ? m.floor_strike : m.cap_strike);
+        const dir = ["greater", "greater_or_equal"].includes(st) ? "greater"
+          : ["less", "less_or_equal"].includes(st) ? "less" : null;
+        const rem = close - now;
+        if (!dir || !isFinite(strike) || !isFinite(close) || rem <= 0 || rem >= 1000) continue;
+        if (!best || close < best.close) best = { ticker: m.ticker, strike, dir, close, raw: m };
+      }
+      if (!best || !kMarket || best.ticker !== kMarket.ticker) { kBook = null; kBookAt = 0; }
+      kMarket = best; kMarketsAt = now;
+    }
+  }
+}
+async function kalshiRefresh() {
+  if (kBusy) return;
+  kBusy = true;
+  try {
+    const now = Date.now() / 1000;
+    if (kMarket && kMarket.close - now <= 0) { kMarket = null; kBook = null; kMarketsAt = 0; }
+    if (!kMarket) await kMarketsRefresh();
+    else if (now - kMarketsAt >= 20 && !kListBusy) { kListBusy = true; kMarketsRefresh().catch(() => {}).finally(() => { kListBusy = false; }); }
+    if (kMarket) {
+      const tk = kMarket.ticker;
+      let book = null, err = null;
+      try { book = parseBook(await kget("/markets/" + tk + "/orderbook")); } catch (e) { err = e; }
+      if (!book) {
+        try { const md = await kget("/markets/" + tk); book = bookFromMarket(md.market || md); } catch (e) { err = err || e; }
+      }
+      if (kMarket && kMarket.ticker === tk) {
+        if (book) { kBook = book; kBookAt = Date.now() / 1000; } else if (err) throw err;
+      }
+    }
+    kError = null;
+  } catch (e) {
+    kError = e && e.message ? e.message : "error";
+  } finally { kBusy = false; }
+}
+
+function renderKalshi() {
+  const el = $("k-body"), age = $("k-age"), now = Date.now() / 1000;
+  if (!kMarket || kMarket.close - now < -2) {
+    age.textContent = "";
+    el.innerHTML = kError ? "No se pudo leer Kalshi: " + esc(kError) + ". Binance sigue funcionando." : "Sin contrato activo. Esperando el siguiente…";
+    return;
+  }
+  const secs = Math.max(kMarket.close - now, 0);
+  const yesUp = kMarket.dir === "greater";
+  let html = `<div class="row"><span>Contrato</span><b>${esc(kMarket.ticker)}</b></div>`
+    + `<div class="row"><span>Objetivo BTC (strike)</span><b>${money(kMarket.strike)} · ${yesUp ? "arriba" : "abajo"}</b></div>`
+    + `<div class="row"><span>Cierra en</span><b class="${secs < MIN_SECONDS_LEFT ? "warn-t" : ""}">${mmss(secs)}${secs < MIN_SECONDS_LEFT ? " · cierre inminente" : ""}</b></div>`;
+  if (B) {
+    const d = B.price - kMarket.strike;
+    html += `<div class="row"><span>BTC vs strike</span><b class="${d >= 0 ? "good" : "bad"}">${usd(d, 2)} ${d >= 0 ? "arriba" : "abajo"}</b></div>`;
+  }
+  if (!kBook) { el.innerHTML = html + `<div class="row"><span>Precio Kalshi</span><b>${kError ? "sin precio · " + esc(kError) : "cargando…"}</b></div>`; age.textContent = ""; return; }
+
+  const bookAge = now - kBookAt;
+  age.innerHTML = `<span class="${bookAge > 15 ? "warn-t" : "good"}">● ${bookAge > 15 ? "atrasado " : "en vivo · "}${bookAge < 10 ? bookAge.toFixed(1) + " s" : ago(bookAge)}</span>`;
+  const lblYes = yesUp ? "SUBE · YES" : "BAJA · YES", lblNo = yesUp ? "BAJA · NO" : "SUBE · NO";
+  const c = x => { const v = x * 100; return (Math.abs(v - Math.round(v)) < 0.05 ? v.toFixed(0) : v.toFixed(1)) + "¢"; };
+  html += `<div class="kgrid">`
+    + `<div class="kcell"><div class="muted">${lblYes}</div><div class="kbig ${yesUp ? "up-t" : "dn-t"}">${c(kBook.yesAsk)}</div><div class="muted">compra ${c(kBook.yesAsk)} · vende ${c(kBook.yesBid)}</div></div>`
+    + `<div class="kcell"><div class="muted">${lblNo}</div><div class="kbig ${yesUp ? "dn-t" : "up-t"}">${c(kBook.noAsk)}</div><div class="muted">compra ${c(kBook.noAsk)} · vende ${c(kBook.noBid)}</div></div>`
+    + `</div>`;
+
+  if (!B) { el.innerHTML = html; return; }
+  const pYes = estimateProbYes(B.price, B.volatility, kMarket.strike, secs, kMarket.dir);
+  const make = (name, ask, size, prob) => { const fee = kFee(ask), edge = prob - ask - fee - COST_BUFFER; return { name, ask, size, prob, fee, edge, ok: edge >= MIN_EDGE && edge <= MAX_EDGE && ask <= MAX_PAYABLE_ASK }; };
+  const yes = make("YES", kBook.yesAsk, kBook.yesSize, pYes), no = make("NO", kBook.noAsk, kBook.noSize, 1 - pYes);
+  const best = yes.edge >= no.edge ? yes : no;
+  const cell = x => `<div class="kcell ${x === best && x.ok ? "best" : ""}"><div class="muted">${x.name}${x === best ? " · MEJOR EDGE" : ""}</div><div>Prob. ${(x.prob * 100).toFixed(1)}%</div><div class="${x.ok ? "good" : "muted"}" style="font-weight:800;margin-top:3px">Edge neto ${(x.edge * 100).toFixed(1)}¢</div><div class="muted">Comisión est. ${(x.fee * 100).toFixed(1)}¢${isFinite(x.size) ? " · tamaño " + Math.round(x.size) : ""}</div><div class="pill" style="margin-top:4px">${x.ok ? "Pasa filtros" : x.ask > MAX_PAYABLE_ASK ? "Sin margen (>96¢)" : "No pasa filtros"}</div></div>`;
+  const dirOk = S === "SUBE" || S === "BAJA";
+  const bestUp = (best.name === "YES") === yesUp;
+  const agrees = dirOk && ((S === "SUBE") === bestUp);
+  let rec;
+  if (!dirOk) rec = `<b>Esperando señal BTC</b>`;
+  else if (!best.ok) rec = `<b>Sin edge suficiente</b>`;
+  else if (!agrees) rec = `<b class="warn-t">El edge contradice la señal ${S}</b>`;
+  else rec = `<b class="good">${bestUp ? "SUBE" : "BAJA"} · ${best.name} · mejor edge</b>`;
+  html += `<div class="kgrid" style="margin-top:8px">${cell(yes)}${cell(no)}</div><div class="row"><span>Oportunidad</span>${rec}</div>`
+    + `<div class="muted" style="margin-top:8px">Precios del ${kBook.src === "libro" ? "libro de órdenes" : "mercado"} de Kalshi, se refrescan cada 3 s. El edge resta ask, comisión estimada y buffer. La probabilidad es experimental y no está calibrada; no es garantía.</div>`;
+  el.innerHTML = html;
+}
+
+// ---------------- FORMULA DEL CIERRE ----------------
+function renderClose() {
+  const el = $("f-body");
+  if (!B || !kMarket) { el.innerHTML = `<div class="muted">Esperando precio de BTC y contrato de Kalshi…</div>`; return; }
+  const now = Date.now() / 1000, secs = Math.max(kMarket.close - now, 0);
+  const sig = B.price * B.volatility * Math.sqrt(Math.max(secs, SETTLEMENT_WINDOW_SECONDS) / 60);
+  const diff = B.price - kMarket.strike, z = diff / sig;
+  const pUp = estimateProbYes(B.price, B.volatility, kMarket.strike, secs, "greater");
+  let kUp = null;
+  if (kBook) { const mid = (kBook.yesBid + kBook.yesAsk) / 2; kUp = kMarket.dir === "greater" ? mid : 1 - mid; }
+  const cp = x => (x * 100).toFixed(0) + "%";
+  let html = `<div class="kgrid g3">`
+    + `<div class="kcell"><div class="muted">P(arriba) modelo</div><div class="kmid ${pUp >= 0.5 ? "up-t" : "dn-t"}">${cp(pUp)}</div><div class="muted">sin mercado</div></div>`
+    + `<div class="kcell"><div class="muted">P(arriba) Kalshi</div><div class="kmid ${kUp == null ? "" : kUp >= 0.5 ? "up-t" : "dn-t"}">${kUp == null ? "—" : cp(kUp)}</div><div class="muted">precio medio</div></div>`
+    + `<div class="kcell"><div class="muted">Z · sigmas</div><div class="kmid">${z >= 0 ? "+" : ""}${z.toFixed(2)}σ</div><div class="muted">${Math.round(secs)} s al cierre</div></div>`
+    + `</div>`;
+  html += `<div class="row"><span>Vas</span><b class="${diff >= 0 ? "good" : "bad"}">${usd(diff, 1)} del strike</b></div>`
+    + `<div class="row"><span>σ restante</span><b>±$${sig.toFixed(1)}</b></div>`
+    + `<div class="row"><span>Banda 68 %</span><b>${money(B.price - sig)} … ${money(B.price + sig)}</b></div>`;
+  if (kUp != null) {
+    const gap = (pUp - kUp) * 100;
+    html += `<div class="row"><span>Modelo vs Kalshi</span><b class="${Math.abs(gap) < 3 ? "" : gap > 0 ? "up-t" : "dn-t"}">${gap >= 0 ? "+" : ""}${gap.toFixed(1)} pp</b></div>`;
+  }
+  const abs = Math.abs(z);
+  html += `<div class="note">${abs >= 2 ? "Casi decidido: a |z| ≥ 2 Kalshi ya cobra ~99¢. Acertar seguido no es ganar dinero si el precio no compensa."
+    : abs >= 1 ? "Ventaja moderada, todavía puede voltearse." : "Cerca del strike: cualquier tick puede cambiar el cierre."} Kalshi liquida con un promedio de 60 s, no con el último precio.</div>`;
+  el.innerHTML = html;
+}
+
+// ---------------- BALLENAS Y LIBRO (Binance) ----------------
+async function flowRefresh() {
+  try {
+    const [tr, dp] = await Promise.all([
+      bget("/api/v3/aggTrades?symbol=BTCUSDT&limit=1000"),
+      bget("/api/v3/depth?symbol=BTCUSDT&limit=500")
+    ]);
+    const now = Date.now(), from = now - 60000;
+    let buy = 0, sell = 0, wb = 0, ws = 0, wbn = 0, wsn = 0, biggest = null; const whales = [];
+    for (const t of tr) {
+      if (t.T < from) continue;
+      const q = +t.q, p = +t.p, isSell = !!t.m;
+      if (isSell) sell += q; else buy += q;
+      if (q >= WHALE_BTC) {
+        if (isSell) { ws += q; wsn++; } else { wb += q; wbn++; }
+        whales.push({ t: t.T, q, p, sell: isSell });
+        if (!biggest || q > biggest.q) biggest = { q, p, sell: isSell };
+      }
+    }
+    const side = arr => arr.map(l => [+l[0], +l[1]]);
+    const bids = side(dp.bids || []), asks = side(dp.asks || []);
+    const bidUsd = bids.reduce((s, l) => s + l[0] * l[1], 0), askUsd = asks.reduce((s, l) => s + l[0] * l[1], 0);
+    const obi = bidUsd + askUsd > 0 ? (bidUsd - askUsd) / (bidUsd + askUsd) : 0;
+    const wall = arr => arr.reduce((m, l) => (l[1] > m[1] ? l : m), [0, 0]);
+    F = { buy, sell, net: buy - sell, wb, ws, wbn, wsn, whales: whales.slice(-5).reverse(), biggest, obi, bidUsd, askUsd, bidWall: wall(bids), askWall: wall(asks), mid: bids.length && asks.length ? (bids[0][0] + asks[0][0]) / 2 : null };
+    flowErr = null; flowOk = Date.now();
+  } catch (e) { flowErr = e && e.message ? e.message : "error"; }
+  renderFlow();
+}
+function renderFlow() {
+  const el = $("fl-body");
+  if (!F) { el.innerHTML = flowErr ? "No se pudo leer Binance: " + esc(flowErr) : "Cargando…"; return; }
+  const tot = F.buy + F.sell || 1, buyPct = F.buy / tot * 100;
+  const dirT = F.net > 0.05 ? ["COMPRA", "up"] : F.net < -0.05 ? ["VENTA", "dn"] : ["EQUILIBRIO", "nt"];
+  let html = `<div class="row"><span>Flujo neto 60 s</span><b><span class="tag ${dirT[1]}">${dirT[0]}</span> ${F.net >= 0 ? "+" : ""}${F.net.toFixed(2)} BTC</b></div>`
+    + `<div class="bar"><i style="left:0;width:${buyPct.toFixed(1)}%;background:var(--up)"></i><i style="right:0;width:${(100 - buyPct).toFixed(1)}%;background:var(--dn)"></i></div>`
+    + `<div class="muted" style="display:flex;justify-content:space-between"><span>compras ${F.buy.toFixed(2)} BTC</span><span>ventas ${F.sell.toFixed(2)} BTC</span></div>`
+    + `<div class="row" style="margin-top:6px"><span>Ballenas ≥ ${WHALE_BTC} BTC</span><b><span class="up-t">${F.wbn} comp · ${F.wb.toFixed(1)}</span> / <span class="dn-t">${F.wsn} vta · ${F.ws.toFixed(1)}</span></b></div>`;
+  if (F.biggest) html += `<div class="row"><span>La mayor</span><b class="${F.biggest.sell ? "dn-t" : "up-t"}">${F.biggest.sell ? "VENTA" : "COMPRA"} ${F.biggest.q.toFixed(2)} BTC · ${money(F.biggest.q * F.biggest.p)}</b></div>`;
+  if (F.whales.length) html += `<div class="wl" style="margin-top:6px">${F.whales.map(w => `<div><span>${new Date(w.t).toLocaleTimeString("es-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span><span class="${w.sell ? "dn-t" : "up-t"}">${w.sell ? "VENTA" : "COMPRA"} ${w.q.toFixed(2)} BTC @ ${Math.round(w.p).toLocaleString("en-US")}</span></div>`).join("")}</div>`;
+  const obiPct = F.obi * 100, w = Math.abs(obiPct) / 2;
+  html += `<div class="row" style="margin-top:8px"><span>Libro (500 niveles)</span><b class="${obiPct >= 0 ? "up-t" : "dn-t"}">${obiPct >= 0 ? "+" : ""}${obiPct.toFixed(1)}% ${obiPct >= 0 ? "compradores" : "vendedores"}</b></div>`
+    + `<div class="bar"><i class="mid"></i><i style="${obiPct >= 0 ? "left:50%" : "right:50%"};width:${w.toFixed(1)}%;background:${obiPct >= 0 ? "var(--up)" : "var(--dn)"}"></i></div>`
+    + `<div class="muted" style="display:flex;justify-content:space-between"><span>bids $${(F.bidUsd / 1e6).toFixed(1)}M</span><span>asks $${(F.askUsd / 1e6).toFixed(1)}M</span></div>`
+    + `<div class="row"><span>Muro comprador</span><b class="up-t">${F.bidWall[1].toFixed(1)} BTC @ ${Math.round(F.bidWall[0]).toLocaleString("en-US")}</b></div>`
+    + `<div class="row"><span>Muro vendedor</span><b class="dn-t">${F.askWall[1].toFixed(1)} BTC @ ${Math.round(F.askWall[0]).toLocaleString("en-US")}</b></div>`
+    + `<div class="note">Es el tape y el libro de Binance (spot BTC/USDT), no del mercado entero ni on-chain. Las ballenas son operaciones individuales grandes.</div>`;
+  el.innerHTML = html;
+}
+
+// ---------------- HORA A HORA ----------------
+async function hoursRefresh() {
+  try {
+    const k = await bget("/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=25");
+    if (!Array.isArray(k) || k.length < 25) throw new Error("Datos insuficientes");
+    const cl = k.map(x => +x[4]), live = cl[cl.length - 1];
+    H = [1, 2, 3, 4, 6, 8, 12, 24].map(n => {
+      const ch = live / cl[cl.length - 1 - n] - 1, th = 0.005 * Math.sqrt(n);
+      return { n, ch, lab: ch > th ? "ALCISTA" : ch < -th ? "BAJISTA" : "LATERAL" };
+    });
+    hourErr = null;
+  } catch (e) { hourErr = e && e.message ? e.message : "error"; }
+  renderHours();
+}
+function renderHours() {
+  const el = $("h-body");
+  if (!H) { el.innerHTML = hourErr ? "No se pudo leer Binance: " + esc(hourErr) : "Cargando…"; return; }
+  const h1 = H[0], h24 = H[H.length - 1];
+  let txt;
+  if (h1.lab === "ALCISTA" && h24.ch < 0) txt = "Rebote de corto plazo dentro de una caída de 24 h.";
+  else if (h1.lab === "BAJISTA" && h24.ch > 0) txt = "Corrección de corto plazo dentro de una subida de 24 h.";
+  else if (h1.lab === "ALCISTA") txt = "Impulso alcista en la última hora.";
+  else if (h1.lab === "BAJISTA") txt = "Impulso bajista en la última hora.";
+  else txt = "Sin impulso claro en la última hora.";
+  el.innerHTML = `<div class="hgrid">${H.map(x => `<div class="hcell"><div class="muted">${x.n} H</div><b class="${x.lab === "ALCISTA" ? "good" : x.lab === "BAJISTA" ? "bad" : ""}">${pct(x.ch, 2)}</b><div class="muted" style="font-size:9px">${x.lab}</div></div>`).join("")}</div>`
+    + `<div class="note">${txt} Etiqueta: ALCISTA/BAJISTA si el cambio supera ±0.5 %·√horas.</div>`;
+}
+
+// ---------------- BLOQUES DE BITCOIN (mempool.space) ----------------
+async function chainRefresh() {
+  try {
+    const [bl, mp, fe] = await Promise.all([
+      jget("https://mempool.space/api/v1/blocks"),
+      jget("https://mempool.space/api/mempool"),
+      jget("https://mempool.space/api/v1/fees/recommended")
+    ]);
+    if (!Array.isArray(bl) || !bl.length) throw new Error("sin bloques");
+    if (C && bl[0].height > C.blocks[0].height) {
+      blockFlash = Date.now();
+      try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (e) {}
+    }
+    C = { blocks: bl.slice(0, 6), mem: mp, fees: fe };
+    chainErr = null;
+  } catch (e) { chainErr = e && e.message ? e.message : "error"; }
+  renderChain();
+}
+function renderChain() {
+  const el = $("c-body");
+  if (!C) { el.innerHTML = chainErr ? "No se pudo leer mempool.space: " + esc(chainErr) : "Cargando…"; return; }
+  const now = Date.now() / 1000, b0 = C.blocks[0];
+  const pool = b => (b.extras && b.extras.pool && b.extras.pool.name) || "—";
+  const mf = b => (b.extras && b.extras.medianFee != null) ? Math.round(b.extras.medianFee) : null;
+  const fresh = Date.now() - blockFlash < 2400;
+  let html = `<div class="${fresh ? "flash" : ""}" style="border-radius:10px;padding:2px 0"><div class="muted">Último bloque${fresh ? " · ¡NUEVO!" : ""}</div>`
+    + `<div class="big">#${b0.height.toLocaleString("en-US")}</div>`
+    + `<div class="muted">hace ${ago(now - b0.timestamp)} · ${esc(pool(b0))} · ${b0.tx_count.toLocaleString("en-US")} tx${mf(b0) != null ? " · mediana " + mf(b0) + " sat/vB" : ""}</div></div>`
+    + `<div class="kgrid g3">`
+    + `<div class="kcell"><div class="muted">Mempool</div><div class="kmid">${C.mem.count.toLocaleString("en-US")}</div><div class="muted">tx en espera</div></div>`
+    + `<div class="kcell"><div class="muted">Comisión rápida</div><div class="kmid">${C.fees.fastestFee}</div><div class="muted">sat/vB</div></div>`
+    + `<div class="kcell"><div class="muted">~1 hora</div><div class="kmid">${C.fees.hourFee}</div><div class="muted">sat/vB</div></div>`
+    + `</div><div style="margin-top:8px">`
+    + C.blocks.slice(1, 5).map(b => `<div class="blk"><span>#${b.height.toLocaleString("en-US")}</span><span>${esc(pool(b))}</span><span>${b.tx_count.toLocaleString("en-US")} tx</span><span class="muted">hace ${ago(now - b.timestamp)}</span></div>`).join("")
+    + `</div><div class="note">Los bloques salen cada ~10 min. Un bloque nuevo vibra el teléfono; el mempool y las comisiones muestran qué tan congestionada está la red.</div>`;
+  el.innerHTML = html;
+}
+
+// ---------------- GRAFICA DE VELAS (estilo Binance Advanced) ----------------
+const CH_LIBS = [
+  "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js",
+  "https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js",
+  "https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.0/lightweight-charts.standalone.production.js"
+];
+const CH_TFS = { "1m": "1m", "5m": "5m", "15m": "15m", "1H": "1h", "4H": "4h", "1D": "1d", "1W": "1w" };
+const CH_IND_LIST = [["vol", "Vol", "#8896b3"], ["ema9", "EMA 9", "#f0b90b"], ["ema21", "EMA 21", "#c084fc"], ["ema50", "EMA 50", "#38bdf8"], ["boll", "BOLL", "#818cf8"], ["rsi", "RSI", "#f0b90b"]];
+const CH_IND_DEF = { vol: true, ema9: true, ema21: true, ema50: false, boll: false, rsi: false };
+const CH_TZ = -new Date().getTimezoneOffset() * 60;
+const CH_UP = "#0ecb81", CH_DN = "#f6465d";
+let chTf = "15m", chInd = Object.assign({}, CH_IND_DEF), chBars = [], chOff = CH_TZ, chIdx = new Map(), chA = {};
+let chObj = null, chSeq = 0, chLoadingOld = false, chHasMore = true, chBusy = false, chCursor = null;
+try { const t = localStorage.getItem("chucky_ch_tf"); if (t && CH_TFS[t]) chTf = t; } catch (e) {}
+try { const s = JSON.parse(localStorage.getItem("chucky_ch_ind") || "null"); if (s && typeof s === "object") chInd = Object.assign({}, CH_IND_DEF, s); } catch (e) {}
+
+// --- indicadores ---
+function emaArr(cl, n) {
+  const out = new Array(cl.length).fill(null); if (cl.length < n) return out;
+  const a = 2 / (n + 1); let e = 0;
+  for (let i = 0; i < n; i++) e += cl[i]; e /= n; out[n - 1] = e;
+  for (let i = n; i < cl.length; i++) { e = a * cl[i] + (1 - a) * e; out[i] = e; }
+  return out;
+}
+function bbArr(cl, n, k) {
+  const out = new Array(cl.length).fill(null); let sum = 0, sq = 0;
+  for (let i = 0; i < cl.length; i++) {
+    sum += cl[i]; sq += cl[i] * cl[i];
+    if (i >= n) { sum -= cl[i - n]; sq -= cl[i - n] * cl[i - n]; }
+    if (i >= n - 1) { const m = sum / n, sd = Math.sqrt(Math.max(sq / n - m * m, 0)); out[i] = { m, u: m + k * sd, l: m - k * sd }; }
+  }
+  return out;
+}
+function rsiArr(cl, n) {
+  const out = new Array(cl.length).fill(null); if (cl.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const d = cl[i] - cl[i - 1]; if (d >= 0) g += d; else l -= d; }
+  g /= n; l /= n; out[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  for (let i = n + 1; i < cl.length; i++) {
+    const d = cl[i] - cl[i - 1];
+    g = (g * (n - 1) + (d > 0 ? d : 0)) / n; l = (l * (n - 1) + (d < 0 ? -d : 0)) / n;
+    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  }
+  return out;
+}
+
+// --- datos ---
+const chBar = k => ({ time: Math.floor(k[0] / 1000) + chOff, open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] });
+function chCompute() {
+  const cl = chBars.map(b => b.close);
+  chA = { ema9: emaArr(cl, 9), ema21: emaArr(cl, 21), ema50: emaArr(cl, 50), bb: bbArr(cl, 20, 2), rsi: rsiArr(cl, 14) };
+  chIdx = new Map(chBars.map((b, i) => [b.time, i]));
+}
+const chVolPt = b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? CH_UP + "66" : CH_DN + "66" });
+const chLine = arr => chBars.map((b, i) => arr[i] == null ? { time: b.time } : { time: b.time, value: arr[i] });
+function chSetAll() {
+  const o = chObj;
+  o.candle.setData(chBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+  o.vol.setData(chBars.map(chVolPt));
+  o.ema9.setData(chLine(chA.ema9)); o.ema21.setData(chLine(chA.ema21)); o.ema50.setData(chLine(chA.ema50));
+  o.bbU.setData(chLine(chA.bb.map(x => x && x.u))); o.bbM.setData(chLine(chA.bb.map(x => x && x.m))); o.bbL.setData(chLine(chA.bb.map(x => x && x.l)));
+  o.rsi.setData(chLine(chA.rsi));
+}
+function chPush(i) {
+  const o = chObj, b = chBars[i], pt = arr => arr[i] == null ? { time: b.time } : { time: b.time, value: arr[i] }, bb = chA.bb[i];
+  o.candle.update({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close });
+  o.vol.update(chVolPt(b));
+  o.ema9.update(pt(chA.ema9)); o.ema21.update(pt(chA.ema21)); o.ema50.update(pt(chA.ema50));
+  o.bbU.update(bb ? { time: b.time, value: bb.u } : { time: b.time });
+  o.bbM.update(bb ? { time: b.time, value: bb.m } : { time: b.time });
+  o.bbL.update(bb ? { time: b.time, value: bb.l } : { time: b.time });
+  o.rsi.update(pt(chA.rsi));
+}
+function chMsg(t) { $("ch-msg").textContent = t; }
+
+async function chLoad() {
+  const seq = ++chSeq, tf = chTf;
+  chOff = (tf === "1D" || tf === "1W") ? 0 : CH_TZ;
+  chMsg("Cargando velas de Binance…"); chHasMore = true; chBars = [];
+  try {
+    const k = await bget(`/api/v3/klines?symbol=BTCUSDT&interval=${CH_TFS[tf]}&limit=500`);
+    if (seq !== chSeq) return;
+    chBars = k.map(chBar); chCompute();
+    chObj.chart.applyOptions({ timeScale: { timeVisible: chOff !== 0 } });
+    chObj.rsiChart.applyOptions({ timeScale: { timeVisible: chOff !== 0 } });
+    chSetAll();
+    const n = chBars.length, vis = clamp(Math.floor(($("chart").clientWidth || 360) / 9), 40, 160);
+    chObj.chart.timeScale().setVisibleLogicalRange({ from: n - vis, to: n + 6 });
+    chLegend(null); chMsg("Binance spot BTC/USDT · rueda o pellizco = zoom · arrastra para mover · se actualiza cada segundo");
+  } catch (e) { if (seq === chSeq) chMsg("No se pudieron cargar las velas: " + (e && e.message ? e.message : "error")); }
+}
+async function chOlder() {
+  if (chLoadingOld || !chHasMore || !chBars.length) return;
+  chLoadingOld = true; const seq = chSeq;
+  try {
+    const endMs = (chBars[0].time - chOff) * 1000 - 1;
+    const k = await bget(`/api/v3/klines?symbol=BTCUSDT&interval=${CH_TFS[chTf]}&limit=500&endTime=${endMs}`);
+    if (seq !== chSeq) return;
+    if (k.length < 500) chHasMore = false;
+    if (!k.length) return;
+    const r = chObj.chart.timeScale().getVisibleLogicalRange(), add = k.length;
+    chBars = k.map(chBar).concat(chBars).slice(-5000); chCompute(); chSetAll();
+    if (r) chObj.chart.timeScale().setVisibleLogicalRange({ from: r.from + add, to: r.to + add });
+  } catch (e) {}
+  finally { chLoadingOld = false; }
+}
+async function chPoll() {
+  if (!chObj || chBusy || document.hidden || !chBars.length) return;
+  chBusy = true; const seq = chSeq;
+  try {
+    const k = await bget(`/api/v3/klines?symbol=BTCUSDT&interval=${CH_TFS[chTf]}&limit=2`);
+    if (seq !== chSeq) return;
+    const prevLen = chBars.length;
+    for (const x of k) {
+      const b = chBar(x), last = chBars[chBars.length - 1];
+      if (b.time === last.time) chBars[chBars.length - 1] = b;
+      else if (b.time > last.time) chBars.push(b);
+      else { const j = chIdx.get(b.time); if (j != null) chBars[j] = b; }
+    }
+    chCompute();
+    const n = chBars.length;
+    if (n > prevLen) chPush(n - 2);
+    chPush(n - 1);
+    if (!chCursor) chLegend(null);
+    chMsg("Binance spot BTC/USDT · rueda o pellizco = zoom · arrastra para mover · se actualiza cada segundo");
+  } catch (e) { chMsg("Gráfica sin conexión con Binance, reintentando…"); }
+  finally { chBusy = false; }
+}
+
+// --- leyenda (OHLC + indicadores bajo el cursor) ---
+function chLegend(i) {
+  chCursor = i == null ? null : i;
+  const el = $("ch-legend"); if (!chBars.length) { el.textContent = "Cargando gráfica…"; return; }
+  if (i == null || !chBars[i]) i = chBars.length - 1;
+  const b = chBars[i], up = b.close >= b.open, col = up ? "up-t" : "dn-t", f = x => x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const chg = (b.close / b.open - 1) * 100;
+  let h = `<b>${chTf}</b> · O <span class="${col}">${f(b.open)}</span> H <span class="${col}">${f(b.high)}</span> L <span class="${col}">${f(b.low)}</span> C <span class="${col}">${f(b.close)}</span> <span class="${col}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>`;
+  if (chInd.vol) h += ` · Vol <span style="color:#8896b3">${b.volume.toLocaleString("en-US", { maximumFractionDigits: 1 })}</span>`;
+  const add = (on, name, color, v) => { if (on && v != null) h += ` · <span style="color:${color}">${name} ${f(v)}</span>`; };
+  add(chInd.ema9, "EMA9", "#f0b90b", chA.ema9[i]); add(chInd.ema21, "EMA21", "#c084fc", chA.ema21[i]); add(chInd.ema50, "EMA50", "#38bdf8", chA.ema50[i]);
+  const bb = chA.bb[i]; if (chInd.boll && bb) h += ` · <span style="color:#818cf8">BOLL ${f(bb.u)} / ${f(bb.m)} / ${f(bb.l)}</span>`;
+  if (chInd.rsi && chA.rsi[i] != null) h += ` · <span style="color:#f0b90b">RSI(14) ${chA.rsi[i].toFixed(1)}</span>`;
+  el.innerHTML = h;
+}
+
+// --- controles ---
+function chRenderControls() {
+  $("tf-row").innerHTML = Object.keys(CH_TFS).map(t => `<button class="tf ${t === chTf ? "on" : ""}" data-tf="${t}">${t}</button>`).join("")
+    + `<button class="tf" data-act="zin" title="Acercar">＋</button><button class="tf" data-act="zout" title="Alejar">－</button><button class="tf" data-act="now" title="Ir a la última vela">⏭ Ahora</button>`;
+  $("ind-row").innerHTML = CH_IND_LIST.map(([k, n, c]) => `<button class="ind ${chInd[k] ? "on" : ""}" data-ind="${k}" style="${chInd[k] ? "color:" + c : ""}">${n}</button>`).join("");
+}
+function chVis() {
+  const o = chObj; if (!o) return;
+  o.vol.applyOptions({ visible: !!chInd.vol });
+  o.candle.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: chInd.vol ? 0.24 : 0.06 } });
+  for (const k of ["ema9", "ema21", "ema50"]) o[k].applyOptions({ visible: !!chInd[k] });
+  for (const k of ["bbU", "bbM", "bbL"]) o[k].applyOptions({ visible: !!chInd.boll });
+  $("rsi").style.display = chInd.rsi ? "block" : "none";
+  if (chInd.rsi) setTimeout(() => { try { const r = o.chart.timeScale().getVisibleLogicalRange(); if (r) o.rsiChart.timeScale().setVisibleLogicalRange(r); } catch (e) {} }, 60);
+  chLegend(chCursor);
+}
+function chZoom(f) {
+  if (!chObj) return;
+  const ts = chObj.chart.timeScale(), r = ts.getVisibleLogicalRange(); if (!r) return;
+  const w = (r.to - r.from) * f; ts.setVisibleLogicalRange({ from: r.to - w, to: r.to });
+}
+$("tf-row").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.tf) { chTf = b.dataset.tf; try { localStorage.setItem("chucky_ch_tf", chTf); } catch (x) {} chRenderControls(); if (chObj) chLoad(); }
+  else if (b.dataset.act === "zin") chZoom(0.6);
+  else if (b.dataset.act === "zout") chZoom(1.6);
+  else if (b.dataset.act === "now" && chObj) chObj.chart.timeScale().scrollToRealTime();
+});
+$("ind-row").addEventListener("click", e => {
+  const b = e.target.closest("button[data-ind]"); if (!b) return;
+  chInd[b.dataset.ind] = !chInd[b.dataset.ind];
+  try { localStorage.setItem("chucky_ch_ind", JSON.stringify(chInd)); } catch (x) {}
+  chRenderControls(); chVis();
+});
+
+function chLoadLib() {
+  if (globalThis.LightweightCharts) return Promise.resolve();
+  return new Promise((res, rej) => {
+    let i = 0, settled = false;
+    const next = () => {
+      if (settled) return;
+      if (i >= CH_LIBS.length) return rej(new Error("No se pudo cargar la librería de gráficas. El precio y las señales BTC siguen funcionando; revisa internet o el bloqueo del CDN."));
+      const s = document.createElement("script"); s.src = CH_LIBS[i++]; s.async = true;
+      const timer = setTimeout(() => { s.remove(); next(); }, 7000);
+      s.onload = () => { clearTimeout(timer); if (globalThis.LightweightCharts) { settled = true; res(); } else next(); };
+      s.onerror = () => { clearTimeout(timer); s.remove(); next(); };
+      document.head.appendChild(s);
+    };
+    next();
+  });
+}
+function chOpts(extra) {
+  return Object.assign({
+    autoSize: true,
+    layout: { background: { type: "solid", color: "#111a2e" }, textColor: "#8896b3", fontSize: 11 },
+    grid: { vertLines: { color: "#18233b" }, horzLines: { color: "#18233b" } },
+    crosshair: { mode: 0 },
+    rightPriceScale: { borderColor: "#1e2a44", minimumWidth: 72 },
+    timeScale: { borderColor: "#1e2a44", timeVisible: true, secondsVisible: false, rightOffset: 6, barSpacing: 8, minBarSpacing: 2 },
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true }
+  }, extra || {});
+}
+async function chartInit() {
+  chRenderControls();
+  try { await chLoadLib(); } catch (e) { chMsg(e.message); $("ch-legend").textContent = "Gráfica no disponible"; return; }
+  try {
+  const LW = globalThis.LightweightCharts;
+  const chart = LW.createChart($("chart"), chOpts());
+  const rsiChart = LW.createChart($("rsi"), chOpts());
+  const line = (c, w, st) => chart.addLineSeries({ color: c, lineWidth: w || 1, lineStyle: st || 0, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  const candle = chart.addCandlestickSeries({ upColor: CH_UP, downColor: CH_DN, borderVisible: false, wickUpColor: CH_UP, wickDownColor: CH_DN, priceLineVisible: true });
+  const vol = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
+  chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+  const rsi = rsiChart.addLineSeries({ color: "#f0b90b", lineWidth: 1, priceLineVisible: false, lastValueVisible: true, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
+  for (const p of [70, 30]) rsi.createPriceLine({ price: p, color: "#475569", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "" });
+  chObj = { chart, rsiChart, candle, vol, rsi,
+    ema9: line("#f0b90b"), ema21: line("#c084fc"), ema50: line("#38bdf8"),
+    bbU: line("#818cf8"), bbM: line("#f97316", 1, 2), bbL: line("#818cf8") };
+  let syncing = false;
+  const link = (a, b) => a.timeScale().subscribeVisibleLogicalRangeChange(r => {
+    if (!r || syncing) return; syncing = true;
+    try { b.timeScale().setVisibleLogicalRange(r); } catch (e) {} finally { syncing = false; }
+  });
+  link(chart, rsiChart); link(rsiChart, chart);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r && r.from < 15) chOlder(); });
+  const cross = p => chLegend(p && p.time != null && chIdx.has(p.time) ? chIdx.get(p.time) : null);
+  chart.subscribeCrosshairMove(cross); rsiChart.subscribeCrosshairMove(cross);
+  chVis();
+  await chLoad();
+  chVis();
+  setInterval(chPoll, 1000);
+  } catch (e) {
+    chMsg("Error al iniciar la gráfica: " + (e && e.message ? e.message : "error desconocido") + ". BTC y señales continúan por separado.");
+    $("ch-legend").textContent = "Gráfica no disponible";
+  }
+}
+
+// ---------------- ESTADO / BUCLES ----------------
+function setStatus() {
+  const bOk = Date.now() - lastBinanceOk < 10000;
+  const kOk = kBook && (Date.now() / 1000 - kBookAt) < 15;
+  $("dot").className = "dot" + (bOk && kOk ? " on" : bOk || kOk ? " warn" : "");
+  const btcLabel = bOk ? "BTC en vivo" : (btcErr ? "BTC: " + btcErr : "BTC sin conexión");
+  $("status").textContent = btcLabel + " · " + (kOk ? "Kalshi en vivo" : kMarket ? "Kalshi atrasado" : "Kalshi sin contrato");
+}
+function paintLive() { renderKalshi(); renderClose(); renderFlow(); renderChain(); setStatus(); }
+
+async function btcTick() {
+  if (btcBusy) return;
+  btcBusy = true;
+  try {
+    const raw = await fetchKlines();
+    const b = analyze(raw);
+    B = b; lastBinanceOk = Date.now(); btcErr = null;
+    const [state, reasons] = verdict(b);
+    S = state;
+    render(b, state, reasons);
+    maybeRecordSignal(b, state);
+    settlePending();
+  } catch (e) {
+    btcErr = e && e.message ? e.message : "error desconocido";
+    if (!B) {
+      $("verdict").className = "verdict pz";
+      $("verdict").textContent = "⚠️ ERROR DE DATOS BTC";
+      $("reasons").innerHTML = `<li>${esc(btcErr)}</li><li>Reintentando automáticamente con otro servidor Binance…</li>`;
+      $("price").textContent = "Sin datos";
+      $("chg").textContent = "Esperando conexión con Binance";
+    } else {
+      $("reasons").innerHTML = `<li>Último precio válido: ${money(B.price)}</li><li>Conexión temporal: ${esc(btcErr)}. Reintentando…</li>`;
+    }
+  } finally {
+    btcBusy = false;
+    paintLive();
+  }
+}
+async function kalshiTick() { await kalshiRefresh(); maybeRecordSignal(B || { price: NaN }, S); paintLive(); }
+
+$("hist-list").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-result]"); if (!btn) return;
+  const h = history[Number(btn.dataset.index)];
+  if (!h || h.result !== "PENDING") return;
+  h.result = btn.dataset.result; h.pnl = simPnl(h.result === "WIN", h.ask); h.auto = false;
+  saveHistory(); updateMetrics();
+});
+$("reset-history").addEventListener("click", () => {
+  if (!confirm("¿Borrar todo el historial simulado?")) return;
+  history.length = 0; resumeTs = 0;
+  try { localStorage.removeItem(RESUME_KEY); } catch (e) {}
+  saveHistory(); updateMetrics();
+});
+
+updateMetrics();
+globalThis.__radar = { analyze, verdict, checkDirection };
+if (typeof document !== "undefined" && document.getElementById("price")) {
+  btcTick(); setInterval(btcTick, REFRESH_MS);
+  multiTfRefresh(); setInterval(multiTfRefresh, 15000);
+  kalshiTick(); setInterval(() => { if (!document.hidden) kalshiTick(); }, KALSHI_MS);
+  flowRefresh(); setInterval(flowRefresh, REFRESH_MS);
+  hoursRefresh(); setInterval(hoursRefresh, 60000);
+  chainRefresh(); setInterval(chainRefresh, 15000);
+  chartInit();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { btcTick(); kalshiTick(); flowRefresh(); chPoll(); } });
+  setInterval(() => { settlePending(); paintLive(); }, 1000);
+}
+</script>
+<script>
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
+}
+</script>
+</body>
+</html>
